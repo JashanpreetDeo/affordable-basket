@@ -1,0 +1,204 @@
+[{
+  "_type": "comparison",
+  "query": "2% milk 4 L",
+  "retailer": "nofrills",
+  "banner": "No Frills",
+  "store": "Store 3240",
+  "store_id": "3240",
+  "matched_product": "2% Milk",
+  "price": 5.49,
+  "unit_price": "1 l, $0.55/100ml",
+  "comparable_unit_price": 0.55,
+  "comparable_unit_basis": "100ml",
+  "is_comparable_unit_price": true,
+  "sale_price": null,
+  "was_price": null,
+  "is_on_sale": false,
+  "availability": "in_stock",
+  "match_confidence": "medium",
+  "match_score": 0.5,
+  "match_reasons": [
+    "token_overlap"
+  ],
+  "mismatch_reasons": [],
+  "source_url": "https://www.nofrills.ca/en/2-milk/p/20085214_EA",
+  "image_url": "https://digital.loblaws.ca/PCX/20085214_EA/en/1/20085214_en_front_1200.png",
+  "product_id": "20085214_EA",
+  "package_size": "1l",
+  "selling_type": "by_unit",
+  "multi_buy_deal": null,
+  "pc_optimum_offer": null,
+  "category": "search:2% milk 4 L",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5"
+},
+{
+  "_type": "comparison",
+  "query": "2% milk 4 L",
+  "retailer": "nofrills",
+  "banner": "No Frills",
+  "store": "Store 3240",
+  "store_id": "3240",
+  "matched_product": "2% Regular Milk",
+  "price": 5.81,
+  "unit_price": "4 l, $0.15/100ml",
+  "comparable_unit_price": 0.15,
+  "comparable_unit_basis": "100ml",
+  "is_comparable_unit_price": true,
+  "sale_price": null,
+  "was_price": null,
+  "is_on_sale": false,
+  "availability": "in_stock",
+  "match_confidence": "medium",
+  "match_score": 0.47,
+  "match_reasons": [
+    "weak_overlap"
+  ],
+  "mismatch_reasons": [],
+  "source_url": "https://www.nofrills.ca/en/2-regular-milk/p/20962518_EA",
+  "image_url": "https://digital.loblaws.ca/PCX/20962518_EA/en/1/20962518_en_front_1200.png",
+  "product_id": "20962518_EA",
+  "package_size": "4l",
+  "selling_type": "by_unit",
+  "multi_buy_deal": null,
+  "pc_optimum_offer": null,
+  "category": "search:2% milk 4 L",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5"
+},
+{
+  "_type": "comparison",
+  "query": "2% milk 4 L",
+  "retailer": "nofrills",
+  "banner": "No Frills",
+  "store": "Store 3240",
+  "store_id": "3240",
+  "matched_product": "Milk 2%",
+  "price": 8.09,
+  "unit_price": "1.5 l, $0.54/100ml",
+  "comparable_unit_price": 0.54,
+  "comparable_unit_basis": "100ml",
+  "is_comparable_unit_price": true,
+  "sale_price": null,
+  "was_price": null,
+  "is_on_sale": false,
+  "availability": "in_stock",
+  "match_confidence": "medium",
+  "match_score": 0.5,
+  "match_reasons": [
+    "token_overlap"
+  ],
+  "mismatch_reasons": [],
+  "source_url": "https://www.nofrills.ca/en/milk-2/p/21128369_EA",
+  "image_url": "https://digital.loblaws.ca/PCX/21128369_EA/en/1/21128369_en_1_v1_1200.png",
+  "product_id": "21128369_EA",
+  "package_size": "1.5l",
+  "selling_type": "by_unit",
+  "multi_buy_deal": null,
+  "pc_optimum_offer": null,
+  "category": "search:2% milk 4 L",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5"
+},
+{
+  "_type": "basket_summary",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5",
+  "totals_by_retailer": [
+    {
+      "retailer": "nofrills",
+      "banner": "No Frills",
+      "estimated_total": 19.39,
+      "matched_items": 1,
+      "unmatched_items": 0
+    }
+  ],
+  "cheapest_retailer": "nofrills",
+  "basket_spread": null
+},
+{
+  "_type": "item_best_options",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5",
+  "items": [
+    {
+      "query": "2% milk 4 L",
+      "best": {
+        "retailer": "nofrills",
+        "banner": "No Frills",
+        "matched_product": "2% Milk",
+        "price": 5.49,
+        "source_url": "https://www.nofrills.ca/en/2-milk/p/20085214_EA"
+      }
+    }
+  ]
+},
+{
+  "_type": "run_meta",
+  "schema_version": "2026-05-compare-v1",
+  "country": "CA",
+  "currency": "CAD",
+  "region": "metro_vancouver",
+  "scraped_at": "2026-10-07T19:37:38.372Z",
+  "run_id": "jNDvRrAqYPAKi7Ts5",
+  "normalized_input": {
+    "queries": [
+      "2% milk 4 L"
+    ],
+    "categories": [],
+    "retailers": [
+      "nofrills"
+    ],
+    "outputMode": "comparison",
+    "minMatchConfidence": "low",
+    "maxResultsPerQueryPerRetailer": 3,
+    "postal_code": "V3S 0C3",
+    "region": "metro_vancouver",
+    "strictItemBest": true,
+    "includeSummaries": true
+  },
+  "resolved_locations": {
+    "nofrills": {
+      "id": "3240",
+      "name": "Store 3240"
+    }
+  },
+  "retailer_status": {
+    "nofrills": {
+      "status": "success"
+    }
+  },
+  "warnings": [],
+  "counts": {
+    "total_products": 3,
+    "total_queries": 1,
+    "total_categories": 0
+  },
+  "billing": {
+    "searchEventsAttempted": 1,
+    "searchEventsCharged": 1,
+    "resultRowsAttempted": 5,
+    "resultRowsPushed": 5,
+    "chargeLimitReached": false
+  }
+}]
