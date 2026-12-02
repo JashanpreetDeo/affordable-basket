@@ -1,3 +1,5 @@
+import './basket-comparison.css';
+import { getActiveStores } from '../shared/catalog-view.js';
 import { compareBasket } from '../shared/compare.js';
 import {
   useCallback,
@@ -16,13 +18,12 @@ import {
   Info,
   RotateCcw,
   MapPin,
+  X,
 } from 'lucide-react';
-
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PENDING_JOB_KEY = 'affordableBasketPendingSearch';
 const POSTAL_CODE_KEY = 'affordableBasketPostalCode';
 const DEFAULT_POSTAL_CODE = 'V3S 0C3';
-
 const money = cents =>
   cents == null
     ? '—'
@@ -30,14 +31,12 @@ const money = cents =>
         style: 'currency',
         currency: 'CAD',
       }).format(cents / 100);
-
 const defaultItems = [
   { productId: 1, quantity: 1 },
   { productId: 3, quantity: 1 },
   { productId: 2, quantity: 1 },
 ];
-
-function cleanPostalCode(value) {
+export function cleanPostalCode(value) {
   if (
     typeof value !== 'string' ||
     value.length > 20 ||
@@ -47,13 +46,11 @@ function cleanPostalCode(value) {
       'Enter a Canadian postal code, for example V3S 0C3.'
     );
   }
-
   const code = value
     .normalize('NFKC')
     .trim()
     .toUpperCase()
     .replace(/ /g, '');
-
   if (
     !/^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d$/.test(code)
   ) {
@@ -61,28 +58,25 @@ function cleanPostalCode(value) {
       'Enter a valid Canadian postal code, for example V3S 0C3.'
     );
   }
-
   return `${code.slice(0, 3)} ${code.slice(3)}`;
 }
-
 function initialLocation() {
   let postalCode = DEFAULT_POSTAL_CODE;
-
   try {
     const saved = localStorage.getItem(POSTAL_CODE_KEY);
     if (saved) postalCode = cleanPostalCode(saved);
   } catch {
-    // Use the default if storage is unavailable.
+    // Use the default when browser storage is unavailable.
   }
-
   try {
     const raw = sessionStorage.getItem(PENDING_JOB_KEY);
-
     if (raw) {
       const pending = raw.startsWith('{')
         ? JSON.parse(raw)
-        : { jobId: raw, postalCode: DEFAULT_POSTAL_CODE };
-
+        : {
+            jobId: raw,
+            postalCode: DEFAULT_POSTAL_CODE,
+          };
       if (
         /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
           pending.jobId
@@ -97,11 +91,12 @@ function initialLocation() {
   } catch {
     // Ignore invalid saved search details.
   }
-
   return { postalCode, jobId: '' };
 }
-
-function rememberJob(id, postalCode = DEFAULT_POSTAL_CODE) {
+function rememberJob(
+  id,
+  postalCode = DEFAULT_POSTAL_CODE
+) {
   try {
     if (id) {
       sessionStorage.setItem(
@@ -115,7 +110,6 @@ function rememberJob(id, postalCode = DEFAULT_POSTAL_CODE) {
     // The open page can still track its search.
   }
 }
-
 function validCatalog(value) {
   return (
     value?.mode === 'apify' &&
@@ -124,58 +118,46 @@ function validCatalog(value) {
     Array.isArray(value.stores)
   );
 }
-
 async function readResponse(response) {
   let data;
-
   try {
     data = await response.json();
   } catch {
     throw new Error('The API returned an unreadable response.');
   }
-
   if (!response.ok) {
     throw new Error(data.error || 'The request failed.');
   }
-
   return data;
 }
-
 function timestamp(value) {
   if (!value) return 'Not loaded yet';
-
   const date = new Date(value);
-
   return Number.isNaN(date.getTime())
     ? 'Date unavailable'
     : date.toLocaleString();
 }
-
-function basketKey(source, postalCode = DEFAULT_POSTAL_CODE) {
+function basketKey(
+  source,
+  postalCode = DEFAULT_POSTAL_CODE
+) {
   if (source !== 'apify') return 'affordableBasketItems';
-
   const code = cleanPostalCode(postalCode);
-
   return code === DEFAULT_POSTAL_CODE
     ? 'affordableBasketApifyItems'
     : `affordableBasketApifyItems:${code.replace(' ', '')}`;
 }
-
 function restoredBasket(
   source,
   postalCode = DEFAULT_POSTAL_CODE
 ) {
   const fallback = source === 'apify' ? [] : defaultItems;
-
   try {
     const value = JSON.parse(
       localStorage.getItem(basketKey(source, postalCode))
     );
-
     if (!Array.isArray(value)) return fallback;
-
     const seen = new Set();
-
     return value
       .filter(item => {
         if (
@@ -188,7 +170,6 @@ function restoredBasket(
         ) {
           return false;
         }
-
         seen.add(item.productId);
         return true;
       })
@@ -197,7 +178,6 @@ function restoredBasket(
     return fallback;
   }
 }
-
 function freshPrice(price, now) {
   if (
     !price ||
@@ -206,80 +186,22 @@ function freshPrice(price, now) {
   ) {
     return false;
   }
-
   const fetched = Date.parse(price.updatedAt);
-
   return (
     Number.isFinite(fetched) &&
     now - fetched <= MAX_AGE_MS &&
     fetched <= now + 5 * 60 * 1000
   );
 }
-
-// Basic word matching, including simple plural handling.
-function searchWords(value) {
-  return String(value ?? '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(word =>
-      word.length > 3 &&
-      word.endsWith('s') &&
-      !word.endsWith('ss')
-        ? word.slice(0, -1)
-        : word
-    );
-}
-
-// Sort returned products without removing their varieties.
-function relevanceScore(product, query) {
-  const wanted = [...new Set(searchWords(query))];
-
-  if (!wanted.length) return 0;
-
-  const words = searchWords(product.name);
-  const available = new Set(words);
-
-  const count = wanted.filter(
-    word => available.has(word)
-  ).length;
-
-  let score =
-    count * 20 +
-    (count === wanted.length ? 100 : 0);
-
-  if (words.join(' ') === wanted.join(' ')) {
-    score += 50;
-  }
-
-  // A broad eggs search usually means ordinary eggs.
-  // Keep sweets and prepared eggs, but place them lower.
-  if (wanted.length === 1 && wanted[0] === 'egg') {
-    const name = String(product.name ?? '').toLowerCase();
-
-    if (
-      /\b(chocolate|cadbury|kinder|candy|easter|surprise)\b/.test(name)
-    ) {
-      score -= 150;
-    } else if (
-      /\b(cooked|boiled|pickled|salted|water|bites)\b/.test(name)
-    ) {
-      score -= 40;
-    }
-  }
-
-  return score;
-}
-
-function ProductImage({ src, name, icon = '🛒' }) {
+export function ProductImage({
+  src,
+  name,
+  icon = '🛒',
+}) {
   const [failed, setFailed] = useState(false);
-
   useEffect(() => {
     setFailed(false);
   }, [src]);
-
   return (
     <div className="product-art">
       {src && !failed ? (
@@ -302,64 +224,103 @@ function ProductImage({ src, name, icon = '🛒' }) {
     </div>
   );
 }
-
-function SalePrice({ offer, now }) {
-  if (
-    !offer ||
-    offer.provisional ||
-    !freshPrice(offer, now) ||
-    offer.isOnSale !== true ||
-    !Number.isSafeInteger(offer.regularCents) ||
-    offer.regularCents <= offer.cents
-  ) {
-    return null;
+export function selectedBasketSubtotal(items, catalog, now = Date.now()) {
+  if (!catalog) return { complete: false, subtotalCents: null, missing: [], lines: [] };
+  const products = new Map(catalog.products.map(product => [product.id, product]));
+  const missing = [];
+  const lines = [];
+  let total = 0;
+  for (const item of items) {
+    const product = products.get(item.productId);
+    const candidates = catalog.prices.filter(price => price.productId === item.productId &&
+      price.storeId === product?.storeId && !price.provisional && !product?.provisional &&
+      freshPrice(price, now) && price.postalCode === catalog.postalCode && product?.postalCode === catalog.postalCode)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const price = candidates[0];
+    const subtotal = price && Number.isSafeInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99
+      ? price.cents * item.quantity : null;
+    if (subtotal === null || !Number.isSafeInteger(subtotal) || !Number.isSafeInteger(total + subtotal)) {
+      missing.push(product?.name ?? 'Unavailable product');
+      lines.push({ productId: item.productId, subtotalCents: null });
+      continue;
+    }
+    total += subtotal;
+    lines.push({ productId: item.productId, subtotalCents: subtotal });
   }
+  return { complete: missing.length === 0, subtotalCents: missing.length ? null : total, missing, lines };
+}
 
-  return (
-    <div
-      style={{
-        display: 'flex',
-        gap: '8px',
-        alignItems: 'center',
-        marginTop: '4px',
-      }}
-    >
-      <del
-        aria-label={`Previously ${money(offer.regularCents)}`}
-        style={{
-          color: '#687570',
-          fontSize: '14px',
-        }}
-      >
-        {money(offer.regularCents)}
-      </del>
+export function basketItemCount(items) {
+  return items.reduce((total, item) => total + item.quantity, 0);
+}
 
-      <span
-        style={{
-          color: '#0b6655',
-          fontSize: '12px',
-          fontWeight: 700,
-        }}
-      >
-        Sale
-      </span>
-    </div>
-  );
+export function pageFromHash(hash) {
+  if (hash === '#/compare') return 'compare';
+  if (hash === '#/basket') return 'basket';
+  return 'shop';
 }
 
 export function App() {
+  const [page, setPage] = useState(() => pageFromHash(
+    typeof window === 'undefined' ? '' : window.location.hash
+  ));
+  // Keep App mounted: shopping state and background jobs survive navigation.
+  useEffect(() => {
+    const onNavigate = () => {
+      setPage(pageFromHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onNavigate);
+    return () => window.removeEventListener('hashchange', onNavigate);
+  }, []);
+  useEffect(() => {
+    const titles = { shop: 'Shop groceries', basket: 'Your basket', compare: 'Compare your basket' };
+    document.title = `${titles[page]} | Affordable Basket`;
+    const frame = requestAnimationFrame(() => {
+      window.scrollTo(0, 0);
+      document.getElementById(({ shop: 'shopping-heading', basket: 'basket-heading', compare: 'comparison-heading' })[page])?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page]);
   const [initial] = useState(initialLocation);
-  const [postalCode, setPostalCode] = useState(initial.postalCode);
-  const [postalInput, setPostalInput] = useState(initial.postalCode);
+  const [postalCode, setPostalCode] = useState(
+    initial.postalCode
+  );
+  const [postalInput, setPostalInput] = useState(
+    initial.postalCode
+  );
   const [postalError, setPostalError] = useState('');
+  const [locationOpen, setLocationOpen] = useState(false);
+  const locationControl = useRef(null);
+  const locationButton = useRef(null);
+  useEffect(() => {
+    if (!locationOpen) return;
+    function outside(event) {
+      if (!locationControl.current?.contains(event.target)) setLocationOpen(false);
+    }
+    function escape(event) {
+      if (event.key === 'Escape') {
+        setLocationOpen(false);
+        locationButton.current?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [locationOpen]);
+  useEffect(() => { setLocationOpen(false); }, [page]);
   const [catalog, setCatalog] = useState(null);
   const [source] = useState('apify');
   const [items, setItems] = useState([]);
+  const itemCount = basketItemCount(items);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterText, setFilterText] = useState('');
   const [storeFilter, setStoreFilter] = useState('All');
-  const [searchView, setSearchView] = useState('all');
-  const [busy, setBusy] = useState(Boolean(initial.jobId));
+  const [busy, setBusy] = useState(
+    Boolean(initial.jobId)
+  );
   const [jobId, setJobId] = useState(initial.jobId);
   const [job, setJob] = useState(null);
   const [, setProgressError] = useState('');
@@ -369,10 +330,8 @@ export function App() {
   const [, setNotice] = useState('');
   const [comparison, setComparison] = useState(null);
   const [now, setNow] = useState(Date.now());
-
   const requestLock = useRef(false);
   const live = source === 'apify';
-
   const ready = Boolean(
     catalog &&
     (
@@ -382,20 +341,16 @@ export function App() {
         : catalog.mode !== 'apify'
     )
   );
-
   useEffect(() => {
     const timer = setInterval(
       () => setNow(Date.now()),
       30_000
     );
-
     return () => clearInterval(timer);
   }, []);
-
-  // Read saved products without starting a paid search.
+  // Loading saved products does not start a paid search.
   useEffect(() => {
     const controller = new AbortController();
-
     setCatalog(null);
     setItems([]);
     setComparison(null);
@@ -403,8 +358,6 @@ export function App() {
     setNotice('');
     setFilterText('');
     setStoreFilter('All');
-    setSearchView('all');
-
     fetch(
       `/api/catalog?source=${source}&postalCode=${encodeURIComponent(postalCode)}`,
       { signal: controller.signal }
@@ -415,12 +368,10 @@ export function App() {
             'Could not load the catalog. Check that the API is running.'
           );
         }
-
         return response.json();
       })
       .then(data => {
         if (controller.signal.aborted) return;
-
         if (
           source === 'apify' &&
           (
@@ -432,7 +383,6 @@ export function App() {
             'The catalog belongs to a different postal code.'
           );
         }
-
         setItems(restoredBasket(source, postalCode));
         setCatalog(data);
         setNow(Date.now());
@@ -445,13 +395,10 @@ export function App() {
           );
         }
       });
-
     return () => controller.abort();
   }, [source, postalCode]);
-
   useEffect(() => {
     if (!ready) return;
-
     try {
       localStorage.setItem(
         basketKey(source, postalCode),
@@ -461,7 +408,7 @@ export function App() {
       // The app still works without browser storage.
     }
   }, [items, ready, source, postalCode]);
-
+  // Early results never replace the saved catalog.
   const acceptJob = useCallback(data => {
     if (
       !data ||
@@ -472,13 +419,11 @@ export function App() {
         'Unexpected search response. Check that the API was restarted.'
       );
     }
-
     if (data.postalCode !== postalCode) {
       throw new Error(
         'The search belongs to a different postal code.'
       );
     }
-
     if (
       !data.finished &&
       (
@@ -488,7 +433,6 @@ export function App() {
     ) {
       throw new Error('The search preview is missing.');
     }
-
     if (
       data.finished &&
       !data.error &&
@@ -502,18 +446,14 @@ export function App() {
         'The completed search did not return a saved catalog.'
       );
     }
-
     setJob(data);
     setNow(Date.now());
     setProgressError('');
-
     if (!data.finished) return;
-
     rememberJob('');
     setJobId('');
     setBusy(false);
     setPaused(false);
-
     if (data.error) {
       console.error(data.error);
       setError(
@@ -524,64 +464,51 @@ export function App() {
       );
       return;
     }
-
     setCatalog(data.catalog);
     setComparison(null);
-    setSearchView(data.catalog.lastSearch?.key ?? 'all');
     setError('');
-
     const count =
       data.catalog.lastSearch?.productIds?.length ?? 0;
-
     setNotice(
       count
         ? `Search complete: ${count} usable offers saved. Your basket has been kept.`
         : 'No usable offers were returned. Your previous products and basket have been kept.'
     );
   }, [postalCode]);
-
-  // Repeated checks read the same run. They never start a new run.
+  // Check the same run without starting another paid request.
   useEffect(() => {
     if (!live || !ready || !jobId) return;
-
     const controller = new AbortController();
     let timer;
     let failures = 0;
-
     setBusy(true);
     setPaused(false);
-
     async function check() {
       try {
         const response = await fetch(
           `/api/groceries/search/${encodeURIComponent(jobId)}?postalCode=${encodeURIComponent(postalCode)}`,
           {
-            headers: { 'X-Grocery-Refresh': '1' },
+            headers: {
+              'X-Grocery-Refresh': '1',
+            },
             signal: controller.signal,
             cache: 'no-store',
           }
         );
-
         const data = await readResponse(response);
-
         if (controller.signal.aborted) return;
-
         if (data.jobId !== jobId) {
           throw new Error('Unexpected search ID.');
         }
-
         acceptJob(data);
         failures = 0;
-
         if (!data.finished) {
           timer = setTimeout(check, 4000);
         }
       } catch (error) {
         if (controller.signal.aborted) return;
-
         failures++;
         setProgressError(error.message);
-
         if (failures >= 3) {
           setPaused(true);
         } else {
@@ -589,9 +516,7 @@ export function App() {
         }
       }
     }
-
     check();
-
     return () => {
       controller.abort();
       clearTimeout(timer);
@@ -604,7 +529,6 @@ export function App() {
     acceptJob,
     postalCode,
   ]);
-
   async function requestPrices(endpoint, body) {
     if (
       !live ||
@@ -615,7 +539,6 @@ export function App() {
     ) {
       return;
     }
-
     requestLock.current = true;
     setBusy(true);
     setJob(null);
@@ -625,7 +548,6 @@ export function App() {
     setPaused(false);
     setFilterText('');
     setStoreFilter('All');
-
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -638,10 +560,8 @@ export function App() {
           postalCode,
         }),
       });
-
       const data = await readResponse(response);
       acceptJob(data);
-
       if (!data.finished) {
         rememberJob(data.jobId, postalCode);
         setJobId(data.jobId);
@@ -656,7 +576,6 @@ export function App() {
       requestLock.current = false;
     }
   }
-
   function stopChecking() {
     // Stops browser monitoring, not the Actor itself.
     rememberJob('');
@@ -669,20 +588,18 @@ export function App() {
       'Stopped checking. The Apify run may still be running. Check Apify Runs before starting another search.'
     );
   }
-
   function applyLocation(event) {
     event.preventDefault();
-
     if (busy || jobId || requestLock.current) return;
-
     try {
       const nextPostalCode = cleanPostalCode(postalInput);
-
       setPostalInput(nextPostalCode);
       setPostalError('');
-
-      if (nextPostalCode === postalCode) return;
-
+      if (nextPostalCode === postalCode) {
+        setLocationOpen(false);
+        locationButton.current?.focus();
+        return;
+      }
       if (ready) {
         try {
           localStorage.setItem(
@@ -690,10 +607,9 @@ export function App() {
             JSON.stringify(items)
           );
         } catch {
-          // Continue without browser storage.
+          // Continue if browser storage is unavailable.
         }
       }
-
       try {
         localStorage.setItem(
           POSTAL_CODE_KEY,
@@ -702,26 +618,24 @@ export function App() {
       } catch {
         // The location still works for this page session.
       }
-
       setCatalog(null);
       setItems([]);
       setJob(null);
       setComparison(null);
       setError('');
       setPostalCode(nextPostalCode);
+      setLocationOpen(false);
+      locationButton.current?.focus();
     } catch (error) {
       setPostalError(error.message);
     }
   }
-
   function submitSearch(event) {
     event.preventDefault();
-
     const query = searchTerm
       .normalize('NFKC')
       .trim()
       .replace(/\s+/g, ' ');
-
     if (
       query.length < 2 ||
       query.length > 100 ||
@@ -732,33 +646,28 @@ export function App() {
       );
       return;
     }
-
     requestPrices('/api/groceries/search', { query });
   }
-
   // Preserve the earlier sample-data comparison.
   useEffect(() => {
     setComparison(null);
-
     if (live || !ready || !items.length) return;
-
     const controller = new AbortController();
-
     fetch('/api/compare', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ items, source }),
       signal: controller.signal,
     })
       .then(async response => {
         const body = await response.json();
-
         if (!response.ok) {
           throw new Error(
             body.error || 'Comparison unavailable.'
           );
         }
-
         return body;
       })
       .then(result => {
@@ -775,251 +684,159 @@ export function App() {
           );
         }
       });
-
     return () => controller.abort();
   }, [items, catalog, source, live, ready]);
-
   const preview =
     live && busy && job && !job.finished
       ? job.preview
       : null;
-
   const products = ready
     ? preview?.products ?? catalog.products
     : [];
-
-  const stores = ready
-    ? [...new Map([
-        ...catalog.stores.map(store => [store.id, store]),
-        ...(preview?.stores ?? []).map(store => [
-          store.id,
-          store,
-        ]),
-      ]).values()]
-    : [];
-
-  const history = ready
-    ? catalog.searchHistory ?? []
-    : [];
-
+  const stores = ready ? getActiveStores(preview ?? catalog) : [];
+  const selectedSearch = catalog?.lastSearch ?? null;
   const productMap = useMemo(
-    () => new Map(
-      (catalog?.products ?? []).map(product => [
-        product.id,
-        product,
-      ])
-    ),
+    () =>
+      new Map(
+        (catalog?.products ?? []).map(product => [
+          product.id,
+          product,
+        ])
+      ),
     [catalog]
   );
-
   const offersByProduct = useMemo(() => {
     const map = new Map();
-
     for (const price of catalog?.prices ?? []) {
       const offers = map.get(price.productId) ?? [];
       offers.push(price);
       map.set(price.productId, offers);
     }
-
     return map;
   }, [catalog]);
-
   const displayOffers = useMemo(() => {
     if (!preview) return offersByProduct;
-
     const map = new Map();
-
     for (const price of preview.prices) {
       const offers = map.get(price.productId) ?? [];
       offers.push(price);
       map.set(price.productId, offers);
     }
-
     return map;
   }, [preview, offersByProduct]);
-
   function usableProduct(productId) {
     const offers = offersByProduct.get(productId) ?? [];
-
     if (!live) return offers.length > 0;
-
     return (
       offers.length === 1 &&
       freshPrice(offers[0], now) &&
-      stores.some(store => store.id === offers[0].storeId)
+      stores.some(
+        store => store.id === offers[0].storeId
+      )
     );
   }
-
-  const selectedSearch = history.find(
-    entry => entry.key === searchView
-  );
-
   const selectedIds = selectedSearch
     ? new Set(selectedSearch.productIds)
     : null;
-
-  // Use the displayed search, not unfinished text in the search box.
-  const rankingQuery = preview
-    ? job?.query ?? ''
-    : filterText.trim() ||
-      selectedSearch?.queries?.join(' ') ||
-      '';
-
   const filtered = products.filter(product => {
     const matchesSavedSearch =
       !live ||
       Boolean(preview) ||
       !selectedIds ||
       selectedIds.has(product.id);
-
-    const offers = displayOffers.get(product.id) ?? [];
-
+    const offers =
+      displayOffers.get(product.id) ?? [];
     const matchesStore =
       storeFilter === 'All' ||
       offers.some(
         offer => String(offer.storeId) === storeFilter
       );
-
     const text =
-      `${product.name} ${product.brand ?? ''} ${product.size} ` +
+      `${product.name} ${product.manufacturerBrand ?? ''} ${product.brand ?? ''} ${product.size} ` +
       `${product.storeName ?? ''} ${product.category}`;
-
-    const availableWords = new Set(searchWords(text));
-
-    const matchesText = searchWords(filterText).every(
-      word => availableWords.has(word)
+    const matchesText = text
+      .toLowerCase()
+      .includes(filterText.trim().toLowerCase());
+    return (
+      matchesSavedSearch &&
+      (!live || stores.some(store => store.id === product.storeId)) &&
+      matchesStore &&
+      matchesText
     );
-
-    return matchesSavedSearch && matchesStore && matchesText;
   });
-
-  filtered.sort(
-    (a, b) =>
-      relevanceScore(b, rankingQuery) -
-        relevanceScore(a, rankingQuery) ||
-      a.name.localeCompare(b.name) ||
-      a.id - b.id
-  );
-
   function add(productId) {
-    if (!ready || busy || !usableProduct(productId)) return;
-
+    if (
+      !ready ||
+      busy ||
+      !usableProduct(productId)
+    ) {
+      return;
+    }
     setItems(current => {
-      if (current.some(item => item.productId === productId)) {
+      if (
+        current.some(
+          item => item.productId === productId
+        )
+      ) {
         return current.map(item =>
           item.productId === productId
             ? {
                 ...item,
-                quantity: Math.min(99, item.quantity + 1),
+                quantity: Math.min(
+                  99,
+                  item.quantity + 1
+                ),
               }
             : item
         );
       }
-
       if (current.length >= 50) return current;
-
-      return [...current, { productId, quantity: 1 }];
+      return [
+        ...current,
+        { productId, quantity: 1 },
+      ];
     });
   }
-
   function change(productId, delta) {
     if (busy) return;
-    if (delta > 0 && !usableProduct(productId)) return;
-
+    if (
+      delta > 0 &&
+      !usableProduct(productId)
+    ) {
+      return;
+    }
     setItems(current =>
       current
         .map(item =>
           item.productId === productId
             ? {
                 ...item,
-                quantity: Math.min(99, item.quantity + delta),
+                quantity: Math.min(
+                  99,
+                  item.quantity + delta
+                ),
               }
             : item
         )
         .filter(item => item.quantity > 0)
     );
   }
-
-  const liveBasket = useMemo(() => {
-    const groups = new Map();
-    const unavailable = [];
-
-    if (!live || !ready) {
-      return {
-        groups: [],
-        totalCents: 0,
-        unavailable: [],
-      };
-    }
-
-    for (const item of items) {
-      const product = productMap.get(item.productId);
-      const offers = offersByProduct.get(item.productId) ?? [];
-      const offer = offers.length === 1 ? offers[0] : null;
-
-      const store = catalog.stores.find(
-        candidate => candidate.id === offer?.storeId
-      );
-
-      if (!product || !store || !freshPrice(offer, now)) {
-        unavailable.push(product?.name ?? 'Unknown product');
-        continue;
-      }
-
-      if (!groups.has(store.id)) {
-        groups.set(store.id, {
-          ...store,
-          subtotalCents: 0,
-          quantity: 0,
-          lines: [],
-        });
-      }
-
-      const group = groups.get(store.id);
-      const subtotalCents = offer.cents * item.quantity;
-
-      group.subtotalCents += subtotalCents;
-      group.quantity += item.quantity;
-
-      group.lines.push({
-        productId: product.id,
-        name: product.name,
-        size: product.size,
-        quantity: item.quantity,
-        subtotalCents,
-      });
-    }
-
-    const result = [...groups.values()];
-
-    return {
-      groups: result,
-      totalCents: result.reduce(
-        (total, group) => total + group.subtotalCents,
-        0
-      ),
-      unavailable,
-    };
-  }, [
-    live,
-    ready,
-    items,
-    catalog,
-    productMap,
-    offersByProduct,
-    now,
-  ]);
-
-  // This calculation uses saved prices and makes no API calls.
+  const basketSubtotal = useMemo(
+    () => selectedBasketSubtotal(items, catalog, now),
+    [items, catalog, now]
+  );
+  // Compare equivalent packages using the saved catalog.
+  // This calculation does not start an Apify run.
   const realComparison = useMemo(() => {
-    if (!live || !ready || !items.length) return null;
-
+    if (page !== 'compare' || !live || !ready || !items.length) {
+      return null;
+    }
     try {
       return {
         result: compareBasket(
           items,
           catalog.products,
-          catalog.stores,
+          getActiveStores(catalog),
           catalog.prices,
           { now, postalCode }
         ),
@@ -1027,8 +844,15 @@ export function App() {
     } catch (error) {
       return { error: error.message };
     }
-  }, [live, ready, items, catalog, now, postalCode]);
-
+  }, [
+    page,
+    live,
+    ready,
+    items,
+    catalog,
+    now,
+    postalCode,
+  ]);
   const storeResults = comparison?.stores
     ? [...comparison.stores].sort(
         (a, b) =>
@@ -1036,14 +860,13 @@ export function App() {
           a.subtotalCents - b.subtotalCents
       )
     : [];
-
   return (
     <>
       <header className="header">
         <div className="header-inner">
           <a
             className="brand"
-            href="#top"
+            href="#/shop"
             aria-label="Affordable Basket home"
           >
             <span className="brand-icon">
@@ -1051,29 +874,78 @@ export function App() {
             </span>
             <span>
               affordable
-              <span className="brand-light">basket.</span>
+              <span className="brand-light">
+                basket.
+              </span>
             </span>
           </a>
-
           <nav aria-label="Main navigation">
-            <a href="#shop">Shop products</a>
-            <a href="#compare">Compare stores</a>
+            <a href="#/shop" aria-current={page === 'shop' ? 'page' : undefined}>Shop products</a>
+            <a href="#/compare" aria-current={page === 'compare' ? 'page' : undefined}>Compare basket</a>
           </nav>
-
-          <div className="header-note">
-            <MapPin size={16} />
-            {live ? postalCode : 'Demo stores'}
+          <div className="ab-header-actions">
+            <div className="ab-location-control" ref={locationControl}>
+              <button
+                ref={locationButton}
+                type="button"
+                className="ab-postal-trigger"
+                disabled={busy || Boolean(jobId)}
+                aria-expanded={locationOpen}
+                aria-controls="postal-code-popover"
+                aria-haspopup="dialog"
+                aria-label={`Change postal code. Current location ${postalCode}`}
+                onClick={() => {
+                  setPostalInput(postalCode);
+                  setPostalError('');
+                  setLocationOpen(value => !value);
+                }}
+              >
+                <MapPin size={18} aria-hidden="true" />
+                <span>{postalCode}</span>
+              </button>
+              {locationOpen && (
+                <div className="ab-postal-popover" id="postal-code-popover" role="dialog" aria-labelledby="postal-popup-title">
+                  <div className="ab-popup-heading">
+                    <h2 id="postal-popup-title">Where are you shopping?</h2>
+                    <button type="button" className="ab-popup-close" aria-label="Close location editor" onClick={() => {setLocationOpen(false);locationButton.current?.focus();}}><X size={18} /></button>
+                  </div>
+                  <form onSubmit={applyLocation}>
+                    <label htmlFor="postal-code">Postal code</label>
+                    <input id="postal-code" autoFocus name="postalCode" autoComplete="postal-code" autoCapitalize="characters" spellCheck={false} maxLength={7}
+                      value={postalInput} disabled={busy} aria-invalid={Boolean(postalError)} aria-describedby={postalError ? 'postal-error' : 'postal-popup-note'}
+                      placeholder="V3S 0C3" onChange={event => {setPostalInput(event.target.value.toUpperCase());setPostalError('');}} />
+                    {postalError && <p id="postal-error" className="ab-postal-error" role="alert">{postalError}</p>}
+                    <p id="postal-popup-note">Your saved basket is kept separately for each postal code.</p>
+                    <button type="submit" className="ab-postal-save" disabled={busy}>Save location</button>
+                  </form>
+                </div>
+              )}
+            </div>
+            <a
+              href="#/basket"
+              className={`ab-nav-basket ${page === 'basket' ? 'ab-nav-basket-active' : ''}`}
+              aria-label={`Open basket, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`}
+              aria-current={page === 'basket' ? 'page' : undefined}
+            >
+              <span className="ab-nav-basket-icon">
+                <ShoppingBasket size={25} aria-hidden="true" />
+                {itemCount > 0 && <span className="ab-nav-basket-count" aria-hidden="true">{itemCount}</span>}
+              </span>
+            </a>
+            <span className="ab-screen-reader" role="status" aria-live="polite" aria-atomic="true">
+              {itemCount} {itemCount === 1 ? 'item' : 'items'} in your basket
+            </span>
           </div>
         </div>
       </header>
-
       <main id="top" className="container">
+        <div className="ab-page" hidden={page !== 'shop'}>
         <div className="intro">
           <div>
             <div className="eyebrow">
               THE SMARTER GROCERY LIST
             </div>
-            <h1>Find the better basket.</h1>
+            <h1 id="shopping-heading" tabIndex={-1}>Find the better basket.</h1>
             <p>
               {live
                 ? 'Search grocery products across stores and build your shopping list.'
@@ -1081,85 +953,12 @@ export function App() {
             </p>
           </div>
         </div>
-
         <div className="data-controls">
           <div className="live-controls">
             <div style={{ width: '100%' }}>
-              <form
-                onSubmit={applyLocation}
-                style={{ marginBottom: '24px' }}
-              >
-                <label
-                  htmlFor="postal-code"
-                  style={{
-                    display: 'block',
-                    marginBottom: '8px',
-                    fontWeight: 600,
-                  }}
-                >
-                  Your postal code
-                </label>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: '12px',
-                  }}
-                >
-                  <div
-                    className="search-box"
-                    style={{
-                      flex: '1 1 200px',
-                      maxWidth: '300px',
-                      marginBottom: 0,
-                    }}
-                  >
-                    <MapPin size={20} />
-                    <input
-                      id="postal-code"
-                      name="postalCode"
-                      autoComplete="postal-code"
-                      autoCapitalize="characters"
-                      spellCheck={false}
-                      placeholder="V3S 0C3"
-                      value={postalInput}
-                      maxLength={7}
-                      disabled={busy}
-                      aria-invalid={Boolean(postalError)}
-                      aria-describedby={
-                        postalError ? 'postal-error' : undefined
-                      }
-                      onChange={event => {
-                        setPostalInput(
-                          event.target.value.toUpperCase()
-                        );
-                        setPostalError('');
-                      }}
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="filter"
-                    disabled={busy}
-                  >
-                    Update location
-                  </button>
-                </div>
-
-                {postalError && (
-                  <p id="postal-error" role="alert">
-                    {postalError}
-                  </p>
-                )}
-              </form>
-
               <strong>Find your groceries</strong>
               <p>Search by product, brand or size.</p>
-
-              <form onSubmit={submitSearch}>
+              <form onSubmit={submitSearch} className="ab-grocery-search">
                 <div className="search-box">
                   <Search size={20} />
                   <input
@@ -1173,11 +972,9 @@ export function App() {
                     }
                   />
                 </div>
-
                 <button
                   type="submit"
                   className="refresh-button"
-                  style={{ marginTop: '12px' }}
                   aria-busy={busy}
                   disabled={
                     busy ||
@@ -1188,7 +985,6 @@ export function App() {
                   {busy ? 'Searching…' : 'Search'}
                 </button>
               </form>
-
               {paused && (
                 <div
                   role="alert"
@@ -1217,14 +1013,12 @@ export function App() {
             </div>
           </div>
         </div>
-
         {error && (
           <div className="error" role="alert">
             {error}
           </div>
         )}
-
-        <div className="workspace">
+        <div className="workspace ab-shop-workspace">
           <section
             id="shop"
             className="catalog"
@@ -1232,45 +1026,15 @@ export function App() {
           >
             <div className="section-heading">
               <div>
-                <span className="kicker">01 / SHOP</span>
+                <span className="kicker">
+                  01 / SHOP
+                </span>
                 <h2>What’s on your list?</h2>
               </div>
               <span className="count">
                 {filtered.length} products
               </span>
             </div>
-
-            {live && history.length > 0 && (
-              <div style={{ marginBottom: '16px' }}>
-                <label htmlFor="saved-search">
-                  Recent searches:{' '}
-                </label>
-                <select
-                  id="saved-search"
-                  value={searchView}
-                  disabled={busy}
-                  onChange={event => {
-                    setSearchView(event.target.value);
-                    setFilterText('');
-                    setStoreFilter('All');
-                  }}
-                  style={{
-                    maxWidth: '100%',
-                    padding: '10px',
-                  }}
-                >
-                  <option value="all">
-                    All saved products
-                  </option>
-                  {[...history].reverse().map(entry => (
-                    <option key={entry.key} value={entry.key}>
-                      {entry.queries.join(', ')}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             <div className="search-box">
               <Search size={20} />
               <input
@@ -1282,7 +1046,6 @@ export function App() {
                 placeholder="Filter products..."
               />
             </div>
-
             {live && (
               <div
                 className="filters"
@@ -1299,7 +1062,6 @@ export function App() {
                 >
                   All stores
                 </button>
-
                 {stores.map(store => (
                   <button
                     key={store.id}
@@ -1320,7 +1082,6 @@ export function App() {
                 ))}
               </div>
             )}
-
             {!ready ? (
               <p className="empty">
                 {error
@@ -1332,24 +1093,21 @@ export function App() {
                 {filtered.map(product => {
                   const offers =
                     displayOffers.get(product.id) ?? [];
-
                   const min = offers.length
-                    ? Math.min(...offers.map(offer => offer.cents))
+                    ? Math.min(
+                        ...offers.map(offer => offer.cents)
+                      )
                     : null;
-
                   const retailer = stores.find(
                     store => store.id === offers[0]?.storeId
                   );
-
                   const usable =
                     !preview && usableProduct(product.id);
-
                   const atLimit =
                     items.length >= 50 &&
                     !items.some(
                       item => item.productId === product.id
                     );
-
                   return (
                     <article
                       className="product"
@@ -1360,21 +1118,17 @@ export function App() {
                         name={product.name}
                         icon={product.icon}
                       />
-
                       <div className="product-body">
                         <span className="product-category">
                           {product.category}
                         </span>
-
                         <h3>{product.name}</h3>
-
                         <p>
                           {live
                             ? retailer?.name ?? product.brand
                             : product.brand}
                           {' '}· {product.size}
                         </p>
-
                         {live && (
                           <div className="offer-source">
                             <a
@@ -1385,17 +1139,18 @@ export function App() {
                               View at store ↗
                             </a>
                             <small>
-                              Updated {timestamp(product.fetchedAt)}
+                              Updated{' '}
+                              {timestamp(product.fetchedAt)}
                             </small>
-
                             {preview ? (
                               <small>Preview</small>
                             ) : !usable ? (
-                              <small>Price needs updating</small>
+                              <small>
+                                Price needs updating
+                              </small>
                             ) : null}
                           </div>
                         )}
-
                         <div className="product-bottom">
                           <div>
                             <span className="from">
@@ -1407,18 +1162,7 @@ export function App() {
                                     : 'last saved'
                                 : 'from'}
                             </span>{' '}
-
                             <strong>{money(min)}</strong>
-
-                            {live &&
-                              !preview &&
-                              offers.length === 1 && (
-                                <SalePrice
-                                  offer={offers[0]}
-                                  now={now}
-                                />
-                              )}
-
                             <small>
                               {live
                                 ? 'per package shown'
@@ -1432,10 +1176,11 @@ export function App() {
                                   )}/${product.unit}`}
                             </small>
                           </div>
-
                           <button
                             className="add"
-                            disabled={busy || !usable || atLimit}
+                            disabled={
+                              busy || !usable || atLimit
+                            }
                             onClick={() => add(product.id)}
                             aria-label={`Add ${product.name} to basket`}
                           >
@@ -1456,13 +1201,26 @@ export function App() {
                   : selectedSearch?.productIds.length === 0
                     ? 'No products found. Try a different name or size.'
                     : products.length
-                      ? 'No products match this view. Try another filter or saved search.'
+                      ? 'No products match this view. Try another filter.'
                       : 'Search for a product to get started.'}
               </p>
             )}
           </section>
 
-          <aside className="basket" aria-label="Your basket">
+        </div>
+        </div>
+        <section id="basket-page" className="ab-page ab-basket-page" hidden={page !== 'basket'}>
+          <a className="ab-back-link" href="#/shop">← Continue shopping</a>
+          <div className="section-heading"><div>
+            <span className="kicker">YOUR SHOPPING LIST</span>
+            <h1 id="basket-heading" tabIndex={-1}>Your basket</h1>
+            <p>{itemCount} {itemCount === 1 ? 'item' : 'items'} · Shopping near {postalCode}</p>
+          </div></div>
+          {items.length > 0 && (
+          <aside
+            className="basket ab-basket-editor"
+            aria-label="Your basket"
+          >
             <div className="basket-top">
               <div>
                 <span className="kicker">YOUR LIST</span>
@@ -1478,40 +1236,43 @@ export function App() {
               </div>
               <ShoppingBasket size={24} />
             </div>
-
             {items.length ? (
               <>
                 <div className="basket-items">
                   {items.map(item => {
-                    const product = productMap.get(item.productId);
-                    const usable = usableProduct(item.productId);
-
+                    const product = productMap.get(
+                      item.productId
+                    );
+                    const usable = usableProduct(
+                      item.productId
+                    );
                     return (
                       <div
                         className="basket-item"
                         key={item.productId}
                       >
-                        <span
-                          className="basket-emoji"
-                          aria-hidden="true"
-                        >
-                          {product?.icon ?? '🛒'}
-                        </span>
-
+                        <div className="ab-basket-photo">
+                          <ProductImage src={product?.imageUrl} name={product?.name ?? 'Product image'} icon={product?.icon ?? '🛒'} />
+                        </div>
                         <div className="basket-desc">
                           <strong>
-                            {product?.name ?? 'Unavailable product'}
+                            {product?.name ??
+                              'Unavailable product'}
                           </strong>
                           <small>
                             {product?.size}
                             {live && product &&
                               ` · ${product.storeName ?? product.brand}`}
                           </small>
+                          <strong className="ab-basket-line-price">
+                            {money(basketSubtotal.lines.find(line => line.productId === item.productId)?.subtotalCents)}
+                          </strong>
                           {live && !usable && (
-                            <small>Price needs updating</small>
+                            <small>
+                              Price needs updating
+                            </small>
                           )}
                         </div>
-
                         <div className="quantity">
                           <button
                             disabled={busy}
@@ -1522,12 +1283,12 @@ export function App() {
                           >
                             <Minus size={13} />
                           </button>
-
                           <span>{item.quantity}</span>
-
                           <button
                             disabled={
-                              busy || !usable || item.quantity >= 99
+                              busy ||
+                              !usable ||
+                              item.quantity >= 99
                             }
                             aria-label={`Add one ${product?.name ?? 'item'}`}
                             onClick={() =>
@@ -1537,17 +1298,22 @@ export function App() {
                             <Plus size={13} />
                           </button>
                         </div>
+                        <button className="ab-remove-item" type="button" disabled={busy}
+                          aria-label={`Remove ${product?.name ?? 'item'} from basket`}
+                          onClick={() => setItems(current => current.filter(entry => entry.productId !== item.productId))}>
+                          <X size={18} aria-hidden="true" />
+                        </button>
                       </div>
                     );
                   })}
                 </div>
-
                 <button
                   className="clear"
                   disabled={busy}
                   onClick={() => setItems([])}
                 >
-                  <RotateCcw size={15} /> Clear basket
+                  <RotateCcw size={15} />
+                  {' '}Clear basket
                 </button>
               </>
             ) : (
@@ -1556,244 +1322,57 @@ export function App() {
                 a shopping list.
               </p>
             )}
-
             {items.length >= 50 && (
               <p className="saved-note">
                 Maximum 50 different products.
               </p>
             )}
-
-            <a
-              href="#compare"
-              className={
-                items.length
-                  ? 'compare-link'
-                  : 'compare-link disabled'
-              }
-            >
-              {live
-                ? 'Compare basket across stores'
-                : 'View store comparison'}
-              <ArrowRight size={18} />
-            </a>
-
+            <div className="ab-basket-subtotal" aria-live="polite" aria-atomic="true">
+              <div><h2>Subtotal</h2><p>For the products and quantities you selected.</p></div>
+              <strong>{basketSubtotal.complete ? money(basketSubtotal.subtotalCents) : 'Unavailable'}</strong>
+            </div>
+            {!basketSubtotal.complete && <p className="ab-subtotal-warning" role="status">Some selected prices need updating. Update or remove those items to see a complete subtotal.</p>}
+            <a href="#/compare" className="compare-link ab-basket-compare-link">Compare prices <ArrowRight size={18} aria-hidden="true" /></a>
             <p className="saved-note">
               Saved on this device only
             </p>
           </aside>
-        </div>
+          )}
 
-        <section id="compare" className="results">
+          {!items.length && <div className="result-empty ab-empty-comparison">
+            <ShoppingBasket size={36} aria-hidden="true" /><h2>Your basket is empty</h2>
+            <p>Add groceries to start your shopping list.</p><a className="ab-shopping-button" href="#/shop">Find groceries</a>
+          </div>}
+        </section>
+        <section id="compare" className="results ab-page" hidden={page !== 'compare'}>
+          <a className="ab-back-link" href="#/basket">← Back to basket</a>
           <div className="section-heading">
             <div>
               <span className="kicker">
                 {live ? '02 / TOTALS' : '02 / COMPARE'}
               </span>
-              <h2>
-                {live ? 'Compare your basket' : 'The full picture'}
-              </h2>
+              <h1 id="comparison-heading" tabIndex={-1}>Compare prices</h1>
               <p>
                 {live
-                  ? 'Compare equivalent packages using saved prices for your postal code.'
+                  ? 'See where your complete shopping list costs less.'
                   : 'Totals include every item and quantity in your sample basket.'}
               </p>
             </div>
           </div>
-
           {live && items.length > 0 && (
             <BasketComparison
               comparison={realComparison}
               busy={busy}
             />
           )}
-
-          {!items.length ? (
-            <div className="result-empty">
-              Add products to see totals.
+          {!items.length && (
+            <div className="result-empty ab-empty-comparison">
+              <ShoppingBasket size={36} aria-hidden="true" />
+              <h2>Your basket is empty</h2>
+              <p>Add groceries to see which store costs less.</p>
+              <a className="ab-shopping-button" href="#/shop">Find groceries</a>
             </div>
-          ) : live ? (
-            liveBasket.unavailable.length > 0 ? (
-              <div className="result-empty">
-                <p>
-                  A complete total is unavailable because
-                  these items need updated prices:
-                </p>
-                <ul>
-                  {liveBasket.unavailable.map((name, index) => (
-                    <li key={index}>{name}</li>
-                  ))}
-                </ul>
-                <p>
-                  Search those products again, or remove
-                  them from your basket.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="store-grid">
-                  {liveBasket.groups.map(store => (
-                    <article
-                      className="store-card"
-                      key={store.id}
-                    >
-                      <div className="store-top">
-                        <span
-                          className="store-mark"
-                          style={{ background: store.color }}
-                        />
-                        <span>{store.name}</span>
-                      </div>
-
-                      <div className="store-total">
-                        {money(store.subtotalCents)}
-                      </div>
-
-                      <div className="availability complete">
-                        {store.quantity} selected package(s)
-                      </div>
-
-                      <details>
-                        <summary>See selected item prices</summary>
-                        <div className="line-list">
-                          {store.lines.map(line => (
-                            <div key={line.productId}>
-                              <span>
-                                {line.name} · {line.size}
-                                {' '}× {line.quantity}
-                              </span>
-                              <b>{money(line.subtotalCents)}</b>
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    </article>
-                  ))}
-                </div>
-
-                <div className="split">
-                  <div>
-                    <span className="kicker">
-                      YOUR SELECTED PURCHASES
-                    </span>
-                    <h3>Combined basket total</h3>
-                    <p>
-                      Selected packages from{' '}
-                      {liveBasket.groups.length} store(s).
-                    </p>
-                    <small>
-                      Taxes, deposits, conditional offers, delivery
-                      and travel costs are excluded.
-                    </small>
-                  </div>
-                  <strong>{money(liveBasket.totalCents)}</strong>
-                </div>
-              </>
-            )
-          ) : !comparison ? (
-            <div className="result-empty">
-              {error
-                ? 'Comparison unavailable.'
-                : 'Calculating basket totals…'}
-            </div>
-          ) : (
-            <>
-              <div className="store-grid">
-                {storeResults.map(store => (
-                  <article
-                    key={store.storeId}
-                    className={`store-card ${
-                      store.storeId === comparison.bestSingleStoreId
-                        ? 'best'
-                        : ''
-                    }`}
-                  >
-                    <div className="store-top">
-                      <span
-                        className="store-mark"
-                        style={{
-                          background: stores.find(
-                            candidate => candidate.id === store.storeId
-                          )?.color,
-                        }}
-                      />
-                      <span>{store.name}</span>
-
-                      {store.storeId === comparison.bestSingleStoreId && (
-                        <span className="best-label">
-                          <Check size={13} /> Lowest complete
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="store-total">
-                      {money(store.subtotalCents)}
-                    </div>
-
-                    <div
-                      className={
-                        store.complete
-                          ? 'availability complete'
-                          : 'availability missing'
-                      }
-                    >
-                      {store.complete
-                        ? `All ${items.length} products available`
-                        : `Incomplete · ${store.missing.length} missing`}
-                    </div>
-
-                    {!store.complete && (
-                      <p className="missing-list">
-                        Missing: {store.missing.join(', ')}
-                      </p>
-                    )}
-
-                    <details>
-                      <summary>See item prices</summary>
-                      <div className="line-list">
-                        {store.lines.map(line => (
-                          <div key={line.productId}>
-                            <span>
-                              {line.name} × {line.quantity}
-                            </span>
-                            <b>{money(line.subtotalCents)}</b>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  </article>
-                ))}
-              </div>
-
-              <div className="split">
-                <div>
-                  <span className="kicker">SPLIT SHOPPING</span>
-                  <h3>Lowest price for each item</h3>
-                  <p>
-                    {comparison.split.complete
-                      ? `${comparison.split.storeCount} store(s) · ${
-                          comparison.split.savingsCents == null
-                            ? 'No complete one-store comparison'
-                            : `${money(comparison.split.savingsCents)} below the lowest complete one-store basket`
-                        }`
-                      : 'Some products are unavailable across all stores.'}
-                  </p>
-                  <small>
-                    Extra travel and time are not included.
-                  </small>
-                </div>
-                <strong>
-                  {money(comparison.split.totalCents)}
-                </strong>
-              </div>
-
-              {comparison.bestSingleStoreId === null && (
-                <p className="incomplete-note">
-                  No sample store carries the complete basket.
-                </p>
-              )}
-            </>
           )}
-
           <p className="source-note">
             <Info size={16} />
             {live
@@ -1802,163 +1381,81 @@ export function App() {
           </p>
         </section>
       </main>
-
-      <footer>Affordable Basket · Prices in CAD</footer>
+      <footer>
+        Affordable Basket · Prices in CAD
+      </footer>
     </>
   );
 }
-
-function BasketComparison({ comparison, busy }) {
+export function BasketComparison({ comparison, busy }) {
   if (!comparison) return null;
-
-  if (comparison.error) {
-    return <p role="status">{comparison.error}</p>;
-  }
-
+  if (comparison.error) return <p role="status">{comparison.error}</p>;
   const result = comparison.result;
-
-  const ranked = [...result.stores].sort(
-    (a, b) =>
-      Number(b.complete) - Number(a.complete) ||
-      (
-        a.complete
-          ? a.subtotalCents - b.subtotalCents
-          : a.name.localeCompare(b.name)
-      )
-  );
-
-  return (
-    <div style={{ marginBottom: '32px' }}>
-      <h3>Buy the whole basket at one store</h3>
-      <p>
-        Same catalog item, package size and variant.
-        Unconfirmed matches are shown as missing.
-      </p>
-
-      {busy && (
-        <p role="status">
-          Showing saved prices while your search finishes.
-        </p>
-      )}
-
-      {result.bestSingleStoreIds.length === 0 && (
-        <p role="status">
-          No store has a confirmed, current price for
-          every item in this basket.
-        </p>
-      )}
-
-      {result.tied && (
-        <p role="status">
-          {result.bestSingleStoreIds.length} stores tie
-          for the lowest complete basket total.
-        </p>
-      )}
-
-      <div className="store-grid">
-        {ranked.map(store => (
-          <article className="store-card" key={store.storeId}>
-            <h3>{store.name}</h3>
-
-            {result.bestSingleStoreIds.includes(store.storeId) && (
-              <p>
-                <strong>
-                  {result.tied
-                    ? 'Joint lowest complete basket'
-                    : 'Lowest complete basket'}
-                </strong>
-              </p>
-            )}
-
-            <p>
-              <strong>
-                {store.complete
-                  ? money(store.totalCents)
-                  : 'Incomplete basket'}
-              </strong>
-            </p>
-
-            <p>
-              {store.lines.filter(line => line.cents !== null).length}
-              {' '}of {store.lines.length} basket lines matched
-            </p>
-
-            {!store.complete && (
-              <p>
-                Matched items only: {money(store.subtotalCents)}
-              </p>
-            )}
-
-            <details>
-              <summary>View items and missing matches</summary>
-              <ul>
-                {store.lines.map(line => (
-                  <li key={line.productId}>
-                    {line.quantity} × {line.name}
-                    {' '}· {line.size}:{' '}
-                    {line.cents === null
-                      ? 'No current confirmed match'
-                      : money(line.subtotalCents)}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </article>
-        ))}
+  const complete = result.stores.filter(store => store.complete)
+    .sort((a, b) => a.totalCents - b.totalCents || a.name.localeCompare(b.name));
+  const incomplete = result.stores.filter(store => !store.complete);
+  const winners = complete.filter(store => result.bestSingleStoreIds.includes(store.storeId));
+  const lowest = complete[0]?.totalCents ?? null;
+  const chain = store => store.chainName === 'Real Canadian Superstore' ? 'Superstore' :
+    (store.chainName ?? store.name.split(' · ')[0]);
+  const winnerNames = winners.map(chain).join(' or ');
+  function details(store) {
+    return <details className="ab-item-details">
+      <summary>View items ({store.lines.length})</summary>
+      <ul>{store.lines.map(line => <li key={line.productId}>
+        <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small></span>
+        <b>{line.cents === null ? 'No confirmed price' : money(line.subtotalCents)}</b>
+      </li>)}</ul>
+    </details>;
+  }
+  return <div className="ab-comparison">
+    <div className="ab-recommendation" role="status">
+      <div><span className="ab-eyebrow">YOUR BEST OPTION</span>
+        <h3>{lowest === null ? 'No complete store total yet' : `Shop at ${winnerNames}`}</h3>
+        <p>{lowest === null ? 'Some items still need a confirmed price. Check the missing items below.' :
+          winners.length > 1 ? 'These branches tie for the lowest complete basket total.' : 'The lowest confirmed total for your whole basket.'}</p>
       </div>
-
-      {result.split.complete && (
-        <div className="split">
-          <div>
-            <h3>Lowest item-by-item total</h3>
-            <p>
-              {result.split.storeCount} store(s)
-              for these matched packages.
-            </p>
-
-            {result.split.savingsCents !== null && (
-              <p>
-                {money(result.split.savingsCents)} below
-                the lowest complete one-store basket.
-              </p>
-            )}
-
-            <details>
-              <summary>Where to buy each item</summary>
-              <ul>
-                {result.split.lines.map(line => (
-                  <li key={line.productId}>
-                    {line.quantity} × {line.name}
-                    {' '}· {line.size}
-                    {' '}— {line.storeName}:{' '}
-                    {money(line.subtotalCents)}
-                    {line.tiedStoreIds.length > 1
-                      ? ' (same lowest price at multiple stores)'
-                      : ''}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </div>
-
-          <strong>{money(result.split.totalCents)}</strong>
-        </div>
-      )}
-
-      <p>
-        <small>
-          Based on current saved results, not every product
-          a store sells. Save-On-Foods matches remain separate
-          until equivalent products can be verified.
-          Totals exclude taxes, deposits, conditional offers,
-          delivery and travel costs. Adding the same package
-          from two stores counts as two requested quantities.
-        </small>
-      </p>
-
-      <h3 style={{ marginTop: '28px' }}>
-        Your originally selected purchases
-      </h3>
+      {lowest !== null && <div className="ab-hero-price"><strong>{money(lowest)}</strong><span>whole basket</span></div>}
     </div>
-  );
+    {busy && <p className="ab-muted" role="status">Showing saved prices while the search finishes.</p>}
+    <div className="ab-store-options">
+      {complete.map(store => {
+        const best = result.bestSingleStoreIds.includes(store.storeId);
+        const difference = store.totalCents - lowest;
+        return <article className={`ab-store-option ${best ? 'ab-is-best' : ''}`} key={store.storeId}>
+          <div className="ab-option-header"><div><h3>{chain(store)}</h3>
+            <p>{store.branchName || store.name}</p>
+            {store.address && <small>{store.address}</small>}
+            {Number.isFinite(store.distanceKm) && <small>{store.distanceKm.toFixed(1)} km from searched area</small>}
+          </div><span className={`ab-status ${best ? 'ab-status-best' : ''}`}>{best ? (winners.length > 1 ? 'Joint cheapest' : 'Cheapest') : `${money(difference)} more`}</span></div>
+          <div className="ab-price-row"><strong>{money(store.totalCents)}</strong><span>All {store.lines.length} items matched</span></div>
+          {details(store)}
+        </article>;
+      })}
+    </div>
+    {incomplete.length > 0 && <details className="ab-missing-stores">
+      <summary>Missing items at {incomplete.length} {incomplete.length === 1 ? 'branch' : 'branches'}</summary>
+      <p>A missing match does not mean the store is out of stock. No complete total is shown.</p>
+      {incomplete.map(store => <article key={store.storeId}>
+        <h4>{chain(store)} <span>· {store.branchName || store.name}</span></h4>
+        <p>{store.lines.length - store.missing.length} of {store.lines.length} items matched</p>
+        {details(store)}
+      </article>)}
+    </details>}
+    {result.split.complete && (result.split.savingsCents > 0 || lowest === null) &&
+      <div className="ab-split-option"><div className="ab-option-header"><div>
+        <span className="ab-eyebrow">SHOP AT MULTIPLE STORES</span>
+        <h3>{result.split.savingsCents > 0 ? `Save another ${money(result.split.savingsCents)}` : 'Your list is available across stores'}</h3>
+        <p>{result.split.storeCount} {result.split.storeCount === 1 ? 'branch' : 'branches'} in this suggested plan. Travel costs are excluded.</p>
+      </div><strong>{money(result.split.totalCents)}</strong></div>
+      <details className="ab-item-details"><summary>See where to buy each item</summary>
+        <ul>{result.split.lines.map(line => <li key={line.productId}>
+          <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small><small>{line.storeName}</small>
+            {line.tiedStoreIds.length > 1 && <small>Also the same lowest price at another branch.</small>}</span>
+          <b>{money(line.subtotalCents)}</b></li>)}</ul>
+      </details></div>}
+    {lowest !== null && result.split.complete && result.split.savingsCents === 0 &&
+      <p className="ab-no-split"><Check size={18} aria-hidden="true" />Shopping at multiple stores won’t save more on this basket.</p>}
+    <p className="ab-comparison-note">Based on current saved offers at the branches above. Taxes, fees and travel are excluded. Adding the same package twice counts as two requested quantities.</p>
+  </div>;
 }

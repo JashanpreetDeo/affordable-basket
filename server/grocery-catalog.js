@@ -1,25 +1,21 @@
+import { getActiveStores } from '../shared/catalog-view.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
-
 import {
   fetchGroceryPrices,
   groceryQueries,
   groceryStores,
 } from './apify-client.js';
-
 import {
   DEFAULT_POSTAL_CODE,
   normalizePostalCode,
 } from './apify-progress.js';
-
-import { getComparisonKey } from '../shared/compare.js';
-
+import { enrichProductIdentity } from '../shared/product-matching.js';
+import { readManufacturerBrand, readReportedBarcode } from '../shared/product-identity.js';
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
 const RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_FUTURE_TIME_MS = 5 * 60 * 1000;
-
 const retailerHosts = {
   nofrills: ['www.nofrills.ca', 'nofrills.ca'],
   superstore: [
@@ -28,9 +24,7 @@ const retailerHosts = {
   ],
   saveonfoods: ['www.saveonfoods.com', 'saveonfoods.com'],
 };
-
 const colors = ['#e3ae24', '#277b75', '#7484b4'];
-
 const storeDefinitions = groceryStores.map((store, index) => ({
   ...store,
   storeId: String(store.storeId),
@@ -38,7 +32,6 @@ const storeDefinitions = groceryStores.map((store, index) => ({
   color: colors[index % colors.length],
   allowedHosts: retailerHosts[store.retailer] ?? [],
 }));
-
 function stableId(value) {
   return parseInt(
     createHash('sha256')
@@ -48,15 +41,12 @@ function stableId(value) {
     16
   );
 }
-
 // Accept branches returned by the Actor for supported retailers.
 function returnedStore(row) {
   const chain = storeDefinitions.find(
     candidate => candidate.retailer === row.retailer
   );
-
   if (!chain) return null;
-
   if (
     typeof row.store_id !== 'string' &&
     !(
@@ -66,13 +56,10 @@ function returnedStore(row) {
   ) {
     return null;
   }
-
   const retailerStoreId = String(row.store_id).trim();
-
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(retailerStoreId)) {
     return null;
   }
-
   const location =
     typeof row.store === 'string'
       ? row.store
@@ -80,10 +67,8 @@ function returnedStore(row) {
           .replace(/[\u0000-\u001F\u007F]/g, '')
           .slice(0, 160)
       : '';
-
   return {
     ...chain,
-
     // Preserve the original IDs used by existing baskets.
     id:
       retailerStoreId === chain.storeId
@@ -96,7 +81,6 @@ function returnedStore(row) {
               retailerStoreId,
             ])
           ),
-
     storeId: retailerStoreId,
     chainName: chain.name,
     name: `${chain.name} · ${
@@ -104,7 +88,6 @@ function returnedStore(row) {
     }`,
   };
 }
-
 function cleanQuery(value) {
   if (
     typeof value !== 'string' ||
@@ -113,25 +96,20 @@ function cleanQuery(value) {
   ) {
     throw new Error('Enter a valid grocery search term.');
   }
-
   const query = value
     .normalize('NFKC')
     .trim()
     .replace(/\s+/g, ' ');
-
   if (query.length < 2 || query.length > 100) {
     throw new Error(
       'Use between 2 and 100 characters for your search.'
     );
   }
-
   return query;
 }
-
 function queryKey(value) {
   return cleanQuery(value).toLowerCase();
 }
-
 function emptyCatalog(postalCode = DEFAULT_POSTAL_CODE) {
   return {
     mode: 'apify',
@@ -152,17 +130,14 @@ function emptyCatalog(postalCode = DEFAULT_POSTAL_CODE) {
     stale: true,
   };
 }
-
 export function priceIsStale(price, now = Date.now()) {
   const timestamp = Date.parse(price?.updatedAt);
-
   return (
     !Number.isFinite(timestamp) ||
     now - timestamp > MAX_AGE_MS ||
     timestamp > now + MAX_FUTURE_TIME_MS
   );
 }
-
 export function catalogIsStale(catalog, now = Date.now()) {
   return (
     !Array.isArray(catalog?.prices) ||
@@ -170,31 +145,29 @@ export function catalogIsStale(catalog, now = Date.now()) {
     catalog.prices.some(price => priceIsStale(price, now))
   );
 }
-
 function withFreshness(catalog, now) {
+  const activeIds = new Set(getActiveStores(catalog).map(store => store.id));
   const prices = catalog.prices.map(price => ({
     ...price,
     stale: priceIsStale(price, now),
   }));
-
   const freshIds = new Set(
     prices
       .filter(price => !price.stale)
       .map(price => price.productId)
   );
-
   return {
     ...catalog,
+    stores: catalog.stores.map(store => ({ ...store, active: activeIds.has(store.id) })),
     prices,
     products: catalog.products.map(product => ({
-      ...product,
+      ...enrichProductIdentity(product),
       stale: !freshIds.has(product.id),
     })),
     stale: catalogIsStale({ prices }, now),
     hasFreshPrices: freshIds.size > 0,
   };
 }
-
 function toCents(value) {
   if (
     typeof value !== 'number' ||
@@ -203,64 +176,44 @@ function toCents(value) {
   ) {
     return null;
   }
-
   const cents = Math.round(value * 100);
-
   if (
     !Number.isSafeInteger(cents) ||
     Math.abs(value * 100 - cents) >= 0.000001
   ) {
     return null;
   }
-
   return cents;
 }
-
-// Accept regular prices and consistent, simple sale prices.
-// Membership and quantity-dependent offers need separate rules.
 function readPackagePrice(row) {
-  if (row.pc_optimum_offer != null) {
-    return null;
-  }
-
+  // Membership offers need separate pricing rules.
+  if (row.pc_optimum_offer != null) return null;
   const currentCents = toCents(row.price);
-
-  if (currentCents === null) {
-    return null;
-  }
-
+  if (currentCents === null) return null;
+  const promotion =
+    typeof row.multi_buy_deal === 'string'
+      ? row.multi_buy_deal.trim()
+      : '';
+  // Reject unexpected promotion formats.
   if (
     row.multi_buy_deal != null &&
     typeof row.multi_buy_deal !== 'string'
   ) {
     return null;
   }
-
-  const promotion =
-    typeof row.multi_buy_deal === 'string'
-      ? row.multi_buy_deal.trim()
-      : '';
-
   if (row.is_on_sale === false) {
-    // A "2 for $..." offer may require buying two packages.
-    if (row.sale_price != null || promotion) {
-      return null;
-    }
-
+    // A "2 for $..." price may require buying two.
+    // Do not treat it as an unconditional single-package price.
+    if (row.sale_price != null || promotion) return null;
     return {
       cents: currentCents,
       regularCents: null,
       isOnSale: false,
     };
   }
-
-  if (row.is_on_sale !== true) {
-    return null;
-  }
-
+  if (row.is_on_sale !== true) return null;
   const saleCents = toCents(row.sale_price);
   const regularCents = toCents(row.was_price);
-
   if (
     saleCents === null ||
     regularCents === null ||
@@ -269,32 +222,25 @@ function readPackagePrice(row) {
   ) {
     return null;
   }
-
   if (promotion) {
-    // This Actor also puts plain discounts such as
-    // "SAVE $0.49" in its multi_buy_deal field.
+    // The uploaded dataset puts "SAVE $0.49" in
+    // multi_buy_deal, even though it is a simple discount.
+    // Accept only this precise, consistent discount format.
     const discount = promotion.match(
       /^SAVE\s+\$(\d+(?:\.\d{1,2})?)$/i
     );
-
-    if (!discount) {
-      return null;
-    }
-
+    if (!discount) return null;
     const discountCents = toCents(Number(discount[1]));
-
     if (discountCents !== regularCents - saleCents) {
       return null;
     }
   }
-
   return {
     cents: saleCents,
     regularCents,
     isOnSale: true,
   };
 }
-
 // partial: true prepares temporary results from a running Actor.
 // This function does not save anything to disk.
 export function normalizeGroceries(
@@ -307,21 +253,16 @@ export function normalizeGroceries(
   } = {}
 ) {
   postalCode = normalizePostalCode(postalCode);
-
   if (!Array.isArray(records)) {
     throw new Error('Apify returned an invalid dataset.');
   }
-
   const queries = [
     ...new Set(requestedQueries.map(cleanQuery)),
   ];
-
   const requestedKeys = new Set(queries.map(queryKey));
-
   const meta = records.find(
     row => row?._type === 'run_meta'
   );
-
   // Completed results require final metadata.
   // That metadata may not exist while the Actor is running.
   if (!partial) {
@@ -332,18 +273,15 @@ export function normalizeGroceries(
     ) {
       throw new Error('Store status information is missing.');
     }
-
     if (!Array.isArray(meta.warnings)) {
       throw new Error('Apify warning details are missing.');
     }
   }
-
   if (meta?.billing?.chargeLimitReached) {
     throw new Error(
       'The Apify spending limit was reached. Previous saved prices have been kept.'
     );
   }
-
   const catalog = {
     ...emptyCatalog(postalCode),
     version: randomUUID(),
@@ -354,7 +292,6 @@ export function normalizeGroceries(
       : [],
     provisional: partial,
   };
-
   catalog.storeStatuses = storeDefinitions.map(store => ({
     storeId: store.id,
     retailer: store.retailer,
@@ -368,42 +305,33 @@ export function normalizeGroceries(
     usablePriceCount: 0,
     missingQueries: partial ? [] : [...queries],
   }));
-
   const completedStore = catalog.storeStatuses.some(store =>
     ['success', 'no_results'].includes(store.status)
   );
-
   if (!partial && !completedStore) {
     throw new Error(
       'No store completed the search. Check Apify Runs before retrying.'
     );
   }
-
   const selectedStores = new Map();
   const products = new Map();
   const prices = new Map();
-
   const foundQueries = new Map(
     storeDefinitions.map(store => [
       store.retailer,
       new Set(),
     ])
   );
-
   for (const row of records) {
     if (row?._type !== 'comparison') continue;
-
     const store = returnedStore(row);
-
     let rowQueryKey;
-
     try {
       rowQueryKey = queryKey(row.query);
     } catch {
       catalog.excludedCount++;
       continue;
     }
-
     if (
       !store ||
       (
@@ -415,18 +343,14 @@ export function normalizeGroceries(
       catalog.excludedCount++;
       continue;
     }
-
     let source;
-
     try {
       source = new URL(row.source_url);
     } catch {
       // Invalid source URLs are rejected below.
     }
-
     const packagePrice = readPackagePrice(row);
     const cents = packagePrice?.cents ?? NaN;
-
     const valid =
       typeof row.product_id === 'string' &&
       row.product_id.trim().length > 0 &&
@@ -449,14 +373,11 @@ export function normalizeGroceries(
       store.allowedHosts.includes(source.hostname) &&
       !source.username &&
       !source.password;
-
     if (!valid) {
       catalog.excludedCount++;
       continue;
     }
-
     foundQueries.get(store.retailer).add(rowQueryKey);
-
     selectedStores.set(store.id, {
       id: store.id,
       name: store.name,
@@ -464,14 +385,16 @@ export function normalizeGroceries(
       retailer: store.retailer,
       retailerStoreId: store.storeId,
       color: store.color,
+      branchName: typeof row.location_name === 'string' ? row.location_name.trim() :
+        (typeof row.store === 'string' ? row.store.trim() : `Store ${store.storeId}`),
+      address: typeof row.location_address === 'string' ? row.location_address.trim() : null,
+      city: typeof row.location_city === 'string' ? row.location_city.trim() : null,
+      distanceKm: typeof row.distance_km === 'number' && Number.isFinite(row.distance_km) && row.distance_km >= 0 ? row.distance_km : null,
     });
-
     const size = row.package_size.trim();
-
     const identity =
       `${store.retailer}:${store.storeId}:` +
       `${row.product_id.trim()}:${size.toLowerCase()}`;
-
     const id = parseInt(
       createHash('sha256')
         .update(identity)
@@ -479,18 +402,14 @@ export function normalizeGroceries(
         .slice(0, 12),
       16
     );
-
     const previousProduct = products.get(id);
-
     const searchTerms = [
       ...new Set([
         ...(previousProduct?.searchTerms ?? []),
         cleanQuery(row.query),
       ]),
     ];
-
     const previousPrice = prices.get(id);
-
     if (
       previousPrice &&
       Date.parse(previousPrice.updatedAt) >=
@@ -500,15 +419,11 @@ export function normalizeGroceries(
         ...previousProduct,
         searchTerms,
       });
-
       continue;
     }
-
     let imageUrl = null;
-
     try {
       const image = new URL(row.image_url);
-
       if (
         image.protocol === 'https:' &&
         !image.username &&
@@ -519,22 +434,12 @@ export function normalizeGroceries(
     } catch {
       // The website can show its placeholder instead.
     }
-
     products.set(id, {
       id,
-
-      comparisonKey: getComparisonKey({
-        id,
-        retailer: store.retailer,
-        retailerProductId: row.product_id.trim(),
-        name: row.matched_product.trim(),
-        size,
-        imageUrl,
-        postalCode,
-      }),
-
       name: row.matched_product.trim(),
-      brand: store.chainName,
+      brand: store.chainName, // Existing display field: retailer, not manufacturer.
+      reportedManufacturerBrand: readManufacturerBrand(row),
+      ...readReportedBarcode(row),
       retailer: store.retailer,
       retailerProductId: row.product_id.trim(),
       retailerStoreId: store.storeId,
@@ -553,7 +458,6 @@ export function normalizeGroceries(
       searchTerms,
       provisional: partial,
     });
-
     prices.set(id, {
       productId: id,
       postalCode,
@@ -567,16 +471,13 @@ export function normalizeGroceries(
       provisional: partial,
     });
   }
-
   catalog.stores = [...selectedStores.values()];
   catalog.products = [...products.values()];
   catalog.prices = [...prices.values()];
-
   catalog.storeStatuses = catalog.storeStatuses.map(store => {
     const usablePriceCount = catalog.products.filter(
       product => product.retailer === store.retailer
     ).length;
-
     return {
       ...store,
       status: partial
@@ -599,7 +500,7 @@ export function normalizeGroceries(
           ),
     };
   });
-
+  // Only mark queries as missing after the run finishes.
   catalog.missingQueries = partial
     ? []
     : queries.filter(query =>
@@ -607,40 +508,33 @@ export function normalizeGroceries(
           found.has(queryKey(query))
         )
       );
-
   return withFreshness(catalog, now);
 }
-
 function mergeCatalogs(previous, incoming, now) {
   if (previous.postalCode !== incoming.postalCode) {
     throw new Error(
       'Catalogs from different postal codes cannot be combined.'
     );
   }
-
   if (incoming.provisional) {
     throw new Error(
       'Temporary search results cannot replace the saved catalog.'
     );
   }
-
   const products = new Map(
     previous.products.map(product => [
       product.id,
       product,
     ])
   );
-
   const prices = new Map(
     previous.prices.map(price => [
       `${price.storeId}:${price.productId}`,
       price,
     ])
   );
-
   for (const product of incoming.products) {
     const old = products.get(product.id);
-
     const searchTerms = [
       ...new Set([
         ...(
@@ -650,22 +544,18 @@ function mergeCatalogs(previous, incoming, now) {
         ...product.searchTerms,
       ]),
     ];
-
     const keepOld =
       old &&
       Date.parse(old.fetchedAt) >
         Date.parse(product.fetchedAt);
-
     products.set(product.id, {
       ...(keepOld ? old : product),
       searchTerms,
     });
   }
-
   for (const price of incoming.prices) {
     const key = `${price.storeId}:${price.productId}`;
     const old = prices.get(key);
-
     if (
       !old ||
       Date.parse(price.updatedAt) >=
@@ -674,19 +564,16 @@ function mergeCatalogs(previous, incoming, now) {
       prices.set(key, price);
     }
   }
-
   const history = new Map(
     (previous.searchHistory ?? []).map(entry => [
       entry.key,
       entry,
     ])
   );
-
   const key = JSON.stringify([
     incoming.postalCode,
     incoming.lastQueries.map(queryKey),
   ]);
-
   const lastSearch = {
     key,
     postalCode: incoming.postalCode,
@@ -698,20 +585,17 @@ function mergeCatalogs(previous, incoming, now) {
     excludedCount: incoming.excludedCount,
     missingQueries: incoming.missingQueries,
   };
-
   history.set(key, lastSearch);
-
   const stores = new Map(
     previous.stores.map(store => [store.id, store])
   );
-
   for (const store of incoming.stores) {
     stores.set(store.id, store);
   }
-
   return withFreshness(
     {
       ...incoming,
+      activeStoreIds: incoming.stores.map(store => store.id),
       products: [...products.values()],
       prices: [...prices.values()],
       stores: [...stores.values()],
@@ -721,7 +605,6 @@ function mergeCatalogs(previous, incoming, now) {
     now
   );
 }
-
 export function createGroceryCatalog({
   fetchRecords = queries =>
     fetchGroceryPrices(undefined, undefined, queries),
@@ -729,17 +612,14 @@ export function createGroceryCatalog({
   clock = Date.now,
 } = {}) {
   let inFlight = null;
-
   const lastAttempts = new Map();
-
-  // Keep a separate saved catalog for each postal code.
+  // Preserve the original Surrey cache filename.
+  // Other postal codes receive separate cache files.
   function cachePath(postalCode) {
     if (postalCode === DEFAULT_POSTAL_CODE) {
       return cacheFile;
     }
-
     const parsed = path.parse(cacheFile);
-
     return path.join(
       parsed.dir,
       `${parsed.name}-${postalCode.replace(' ', '')}${
@@ -747,21 +627,17 @@ export function createGroceryCatalog({
       }`
     );
   }
-
   async function read(
     requestedPostalCode = DEFAULT_POSTAL_CODE
   ) {
     const postalCode = normalizePostalCode(
       requestedPostalCode
     );
-
     const file = cachePath(postalCode);
-
     try {
       const data = JSON.parse(
         await readFile(file, 'utf8')
       );
-
       if (
         data?.mode !== 'apify' ||
         !Array.isArray(data.products) ||
@@ -775,7 +651,6 @@ export function createGroceryCatalog({
       ) {
         throw new Error('Invalid saved catalog.');
       }
-
       return withFreshness(
         {
           ...emptyCatalog(postalCode),
@@ -791,62 +666,48 @@ export function createGroceryCatalog({
       if (error.code === 'ENOENT') {
         return emptyCatalog(postalCode);
       }
-
       throw new Error(
         `The saved catalog for ${postalCode} could not be read.`
       );
     }
   }
-
   async function writeCatalog(catalog) {
     const postalCode = normalizePostalCode(
       catalog.postalCode
     );
-
     const file = cachePath(postalCode);
-
     await mkdir(path.dirname(file), {
       recursive: true,
     });
-
     const temporary = `${file}.tmp`;
-
     await writeFile(
       temporary,
       JSON.stringify(catalog),
       { mode: 0o600 }
     );
-
     await rename(temporary, file);
   }
-
-  // Compatibility with the earlier synchronous client.
+  // Retained for compatibility with the earlier synchronous client.
   // That client still uses the original fixed location.
   async function runSearch(requestedQueries) {
     const queries = [
       ...new Set(requestedQueries.map(cleanQuery)),
     ];
-
     if (!queries.length || queries.length > 3) {
       throw new Error(
         'Search for between one and three terms at a time.'
       );
     }
-
     const key = JSON.stringify(queries.map(queryKey));
-
     if (inFlight) {
       if (inFlight.key === key) {
         return inFlight.promise;
       }
-
       throw new Error(
         'Another grocery search is running. Wait for it to finish.'
       );
     }
-
     const lastAttempt = lastAttempts.get(key);
-
     if (
       lastAttempt !== undefined &&
       clock() - lastAttempt < RETRY_COOLDOWN_MS
@@ -855,40 +716,30 @@ export function createGroceryCatalog({
         'Wait five minutes before repeating this search. Your saved results remain available.'
       );
     }
-
     const promise = (async () => {
       const previous = await read();
-
       lastAttempts.set(key, clock());
-
       const records = await fetchRecords(queries);
-
       const incoming = normalizeGroceries(
         records,
         clock(),
         queries
       );
-
       const catalog = mergeCatalogs(
         previous,
         incoming,
         clock()
       );
-
       await writeCatalog(catalog);
-
       return catalog;
     })();
-
     inFlight = { key, promise };
-
     try {
       return await promise;
     } finally {
       inFlight = null;
     }
   }
-
   async function search(
     query,
     requestedPostalCode = DEFAULT_POSTAL_CODE
@@ -901,10 +752,8 @@ export function createGroceryCatalog({
         'Use the background search for a different postal code.'
       );
     }
-
     return runSearch([cleanQuery(query)]);
   }
-
   async function refresh(
     requestedPostalCode = DEFAULT_POSTAL_CODE
   ) {
@@ -916,16 +765,12 @@ export function createGroceryCatalog({
         'Use the background search for a different postal code.'
       );
     }
-
     const catalog = await read();
-
     const queries = catalog.lastQueries?.length
       ? catalog.lastQueries
       : groceryQueries;
-
     return runSearch(queries);
   }
-
   // Save a completed background run into its postal-code catalog.
   async function saveCompleted(
     records,
@@ -935,46 +780,37 @@ export function createGroceryCatalog({
     const postalCode = normalizePostalCode(
       requestedPostalCode
     );
-
     if (inFlight) {
       throw new Error(
         'Another catalog operation is running. Try checking progress again.'
       );
     }
-
     const promise = (async () => {
       const previous = await read(postalCode);
-
       const incoming = normalizeGroceries(
         records,
         clock(),
         queries,
         { postalCode }
       );
-
       const catalog = mergeCatalogs(
         previous,
         incoming,
         clock()
       );
-
       await writeCatalog(catalog);
-
       return catalog;
     })();
-
     inFlight = {
       key: 'saving-completed-run',
       promise,
     };
-
     try {
       return await promise;
     } finally {
       inFlight = null;
     }
   }
-
   return {
     read,
     search,
@@ -982,5 +818,4 @@ export function createGroceryCatalog({
     saveCompleted,
   };
 }
-
 export const groceryCatalog = createGroceryCatalog();
