@@ -1,3 +1,5 @@
+import { AlternativesComparison } from './AlternativesComparison.jsx';
+import { priceReasons } from '../shared/offer-eligibility.js';
 import './basket-comparison.css';
 import { getActiveStores } from '../shared/catalog-view.js';
 import { compareBasket } from '../shared/compare.js';
@@ -179,19 +181,7 @@ function restoredBasket(
   }
 }
 function freshPrice(price, now) {
-  if (
-    !price ||
-    !Number.isSafeInteger(price.cents) ||
-    price.cents <= 0
-  ) {
-    return false;
-  }
-  const fetched = Date.parse(price.updatedAt);
-  return (
-    Number.isFinite(fetched) &&
-    now - fetched <= MAX_AGE_MS &&
-    fetched <= now + 5 * 60 * 1000
-  );
+  return priceReasons(price,null,{now}).length===0;
 }
 export function ProductImage({
   src,
@@ -838,7 +828,7 @@ export function App() {
           catalog.products,
           getActiveStores(catalog),
           catalog.prices,
-          { now, postalCode }
+          { now, postalCode, observations: catalog.observations ?? [], searchCoverage: catalog.searchCoverage ?? [] }
         ),
       };
     } catch (error) {
@@ -1359,12 +1349,8 @@ export function App() {
               </p>
             </div>
           </div>
-          {live && items.length > 0 && (
-            <BasketComparison
-              comparison={realComparison}
-              busy={busy}
-            />
-          )}
+          {live && realComparison?.error && <p role="alert">{realComparison.error}</p>}
+          {live && items.length > 0 && realComparison?.result && <AlternativesComparison items={items} catalog={{...catalog, stores: getActiveStores(catalog)}} now={now} postalCode={postalCode} />}
           {!items.length && (
             <div className="result-empty ab-empty-comparison">
               <ShoppingBasket size={36} aria-hidden="true" />
@@ -1403,7 +1389,7 @@ export function BasketComparison({ comparison, busy }) {
     return <details className="ab-item-details">
       <summary>View items ({store.lines.length})</summary>
       <ul>{store.lines.map(line => <li key={line.productId}>
-        <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small></span>
+        <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small>{line.reasonText && <small className="ab-match-reason">{line.reasonText}</small>}</span>
         <b>{line.cents === null ? 'No confirmed price' : money(line.subtotalCents)}</b>
       </li>)}</ul>
     </details>;

@@ -2,16 +2,12 @@
 // Importing this file does not start a paid run.
 
 import { randomUUID } from 'node:crypto';
-import {
-  mkdir,
-  writeFile,
-  unlink,
-} from 'node:fs/promises';
+import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
-
 import { adaptActorResults } from './actor-results.js';
 
 const API_BASE = 'https://api.apify.com/v2';
+
 
 export const DEFAULT_POSTAL_CODE = 'V3S 0C3';
 
@@ -22,6 +18,8 @@ const TERMINAL_STATUSES = new Set([
   'ABORTED',
 ]);
 
+// Checks Canadian postal-code format and returns "A1A 1A1".
+// Format validation does not confirm that an address exists.
 export function normalizePostalCode(value) {
   if (
     typeof value !== 'string' ||
@@ -84,9 +82,7 @@ function validateQuery(value) {
     .replace(/\s+/g, ' ');
 
   if (query.length < 2 || query.length > 100) {
-    throw new Error(
-      'Use between 2 and 100 characters.'
-    );
+    throw new Error('Use between 2 and 100 characters.');
   }
 
   return query;
@@ -97,9 +93,7 @@ function validateId(value) {
     typeof value !== 'string' ||
     !/^[A-Za-z0-9]+$/.test(value)
   ) {
-    throw new Error(
-      'Invalid Apify run or dataset ID.'
-    );
+    throw new Error('Invalid Apify run or dataset ID.');
   }
 
   return value;
@@ -112,19 +106,16 @@ async function apifyRequest(endpoint, options = {}) {
   let response;
 
   try {
-    response = await fetch(
-      `${API_BASE}${endpoint}`,
-      {
-        ...options,
-        method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
-      }
-    );
+    response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    });
   } catch {
     throw new Error(
       method === 'POST'
@@ -150,10 +141,7 @@ async function apifyRequest(endpoint, options = {}) {
       detail = body.error.message
         .split(token)
         .join('[redacted]')
-        .replace(
-          /apify_api_[A-Za-z0-9_-]+/g,
-          '[redacted]'
-        )
+        .replace(/apify_api_[A-Za-z0-9_-]+/g, '[redacted]')
         .replace(/[\u0000-\u001F\u007F]/g, ' ')
         .slice(0, 400);
     }
@@ -166,183 +154,70 @@ async function apifyRequest(endpoint, options = {}) {
   return body;
 }
 
-// Each new search starts TWO paid runs.
-// Each run requests a US$0.25 charge cap.
-export async function startGroceryRun(
-  searchTerm,
-  requestedPostalCode = DEFAULT_POSTAL_CODE
-) {
+// Each search explicitly starts TWO paid runs, each requesting a $0.25 cap.
+// Their input sizes match the successful diagnostic searches.
+export async function startGroceryRun(searchTerm, requestedPostalCode = DEFAULT_POSTAL_CODE) {
   const query = validateQuery(searchTerm);
-
-  const postalCode = normalizePostalCode(
-    requestedPostalCode
-  );
-
-  getToken();
-
+  const postalCode = normalizePostalCode(requestedPostalCode);
+  getToken(); // Fail before recording an attempt if the token is missing.
+  const requestedLimit=Number(process.env.APIFY_MAX_ITEMS_PER_STORE??20);
+  if(!Number.isSafeInteger(requestedLimit)||requestedLimit<1||requestedLimit>100)throw new Error('APIFY_MAX_ITEMS_PER_STORE must be an integer from 1 to 100.');
   const providers = [
-    {
-      key: 'loblaws',
-      actor: 'yugenox~loblaws-grocery-scraper',
-      input: {
-        banners: ['nofrills', 'superstore'],
-        search_terms: [query],
-        postal_code: postalCode,
-        all_products: false,
-        include_details: true,
-        group_variants: false,
-        max_items_per_search: 20,
-        max_items: 40,
-      },
-    },
-    {
-      key: 'saveon',
-      actor: 'yugenox~save-on-foods-scraper',
-      input: {
-        banners: ['saveonfoods'],
-        search_terms: [query],
-        postal_code: postalCode,
-        all_products: false,
-        all_stores: false,
-        include_details: false,
-        sort: 'relevance',
-        max_items_per_search: 20,
-        max_items: 20,
-      },
-    },
+    { key: 'loblaws', actor: 'yugenox~loblaws-grocery-scraper', input: {
+      banners: ['nofrills', 'superstore'], search_terms: [query], postal_code: postalCode,
+      all_products: false, include_details: true, group_variants: false,
+      max_items_per_search: requestedLimit, max_items: requestedLimit*2,
+    } },
+    { key: 'saveon', actor: 'yugenox~save-on-foods-scraper', input: {
+      banners: ['saveonfoods'], search_terms: [query], postal_code: postalCode,
+      all_products: false, all_stores: false, include_details: false,
+      sort: 'relevance', max_items_per_search: requestedLimit, max_items: requestedLimit,
+    } },
   ];
-
-  const parameters = new URLSearchParams({
-    maxTotalChargeUsd: '0.25',
-    timeout: '300',
-    restartOnError: 'false',
-    waitForFinish: '0',
-  });
-
-  // Keep a local record of paid start attempts.
-  const ledger = path.resolve(
-    '.cache/barcode-runs'
-  );
-
+  const parameters = new URLSearchParams({ maxTotalChargeUsd: '0.25', timeout: '300',
+    restartOnError: 'false', waitForFinish: '0' });
+  const ledger = path.resolve('.cache/barcode-runs');
   await mkdir(ledger, { recursive: true });
-
-  const file = path.join(
-    ledger,
-    `${randomUUID()}.json`
-  );
-
-  const state = {
-    query,
-    postalCode,
-    requestedAt: new Date().toISOString(),
-    providers: [],
-  };
-
-  const save = () =>
-    writeFile(
-      file,
-      JSON.stringify(state, null, 2),
-      { mode: 0o600 }
-    );
-
+  const file = path.join(ledger, `${randomUUID()}.json`);
+  const state = { query, postalCode, requestedAt: new Date().toISOString(), providers: [] };
+  const save = () => writeFile(file, JSON.stringify(state, null, 2), { mode: 0o600 });
   await save();
-
-  const pendingFile = path.join(
-    ledger,
-    'unconfirmed-start.json'
-  );
-
+  const pendingFile = path.join(ledger, 'unconfirmed-start.json');
   try {
-    await writeFile(
-      pendingFile,
-      JSON.stringify({ ledgerFile: file }),
-      {
-        flag: 'wx',
-        mode: 0o600,
-      }
-    );
+    await writeFile(pendingFile, JSON.stringify({ ledgerFile: file }), { flag: 'wx', mode: 0o600 });
   } catch (error) {
-    if (error.code === 'EEXIST') {
-      throw new Error(
-        'An earlier start needs checking in Apify Runs. Inspect .cache/barcode-runs/unconfirmed-start.json before starting again.'
-      );
-    }
-
+    if (error.code === 'EEXIST') throw new Error('An earlier start needs checking in Apify Runs. Inspect .cache/barcode-runs/unconfirmed-start.json before starting again.');
     throw error;
   }
-
   for (const provider of providers) {
-    const pending = {
-      key: provider.key,
-      state: 'START_REQUESTED',
-    };
-
+    const pending = { key: provider.key, state: 'START_REQUESTED', maxItemsPerStore:requestedLimit,maxItems:provider.input.max_items };
     state.providers.push(pending);
     await save();
-
     try {
-      const { data: run } = await apifyRequest(
-        `/actors/${provider.actor}/runs?${parameters}`,
-        {
-          method: 'POST',
-          body: JSON.stringify(provider.input),
-        }
-      );
-
-      Object.assign(pending, {
-        state: 'STARTED',
-        runId: validateId(run?.id),
-        datasetId: validateId(
-          run?.defaultDatasetId
-        ),
-        status: run.status,
-        startedAt: run.startedAt,
+      const { data: run } = await apifyRequest(`/actors/${provider.actor}/runs?${parameters}`, {
+        method: 'POST', body: JSON.stringify(provider.input),
       });
-
+      Object.assign(pending, { state: 'STARTED', runId: validateId(run?.id),
+        datasetId: validateId(run?.defaultDatasetId), status: run.status,
+        startedAt: run.startedAt });
       await save();
     } catch {
-      // Never automatically repeat a paid start.
+      // Preserve known runs and the uncertain request on disk. Never retry POST.
       pending.state = 'START_UNCONFIRMED';
       await save();
       break;
     }
   }
-
-  const runs = state.providers.filter(
-    item => item.runId && item.datasetId
-  );
-
-  const startWarnings = state.providers.some(
-    item => item.state === 'START_UNCONFIRMED'
-  )
-    ? [
-        'A provider start could not be confirmed. Check Apify Runs before another search.',
-      ]
-    : [];
-
-  if (!startWarnings.length) {
-    await unlink(pendingFile);
-  }
-
-  if (!runs.length) {
-    throw new Error(
-      `No run start was confirmed. Check Apify Runs and ${file} before trying again.`
-    );
-  }
-
-  return {
-    runId: runs[0].runId,
-    datasetId: runs[0].datasetId,
-    runs,
-    query,
-    postalCode,
-    status: 'RUNNING',
-    startWarnings,
-    startedAt: runs[0].startedAt,
-  };
+  const runs = state.providers.filter(item => item.runId && item.datasetId);
+  const startWarnings = state.providers.some(item => item.state === 'START_UNCONFIRMED')
+    ? ['A provider start could not be confirmed. Check Apify Runs before another search.'] : [];
+  if (!startWarnings.length) await unlink(pendingFile);
+  if (!runs.length) throw new Error(`No run start was confirmed. Check Apify Runs and ${file} before trying again.`);
+  return { runId: runs[0].runId, datasetId: runs[0].datasetId, runs, query, postalCode,
+    status: 'RUNNING', startWarnings, startedAt: runs[0].startedAt };
 }
 
-// Reads an existing dataset without starting a run.
+// Reads existing results without starting another run.
 async function readDataset(datasetId) {
   validateId(datasetId);
 
@@ -362,9 +237,7 @@ async function readDataset(datasetId) {
     );
 
     if (!Array.isArray(rows)) {
-      throw new Error(
-        'Apify returned an invalid dataset page.'
-      );
+      throw new Error('Apify returned an invalid dataset page.');
     }
 
     records.push(...rows);
@@ -379,92 +252,28 @@ async function readDataset(datasetId) {
   );
 }
 
-// The existing search manager treats both runs
-// as one website search.
+// Existing search manager treats this pair of provider runs as one search.
 export async function readGroceryRun(job) {
-  const postalCode = normalizePostalCode(
-    job.postalCode ?? DEFAULT_POSTAL_CODE
-  );
-
-  if (
-    !Array.isArray(job.runs) ||
-    !job.runs.length
-  ) {
-    throw new Error(
-      'This search used the previous data source. Check Apify Runs before starting a new search.'
-    );
+  const postalCode = normalizePostalCode(job.postalCode ?? DEFAULT_POSTAL_CODE);
+  if (!Array.isArray(job.runs) || !job.runs.length) {
+    throw new Error('This search used the previous data source. Check Apify Runs before starting a new search.');
   }
-
   const providers = [];
-
   for (const saved of job.runs) {
-    const { data: run } = await apifyRequest(
-      `/actor-runs/${validateId(saved.runId)}`
-    );
-
-    if (
-      run?.id !== saved.runId ||
-      run.defaultDatasetId !== saved.datasetId
-    ) {
-      throw new Error(
-        'The dataset does not belong to this run.'
-      );
+    const { data: run } = await apifyRequest(`/actor-runs/${validateId(saved.runId)}`);
+    if (run?.id !== saved.runId || run.defaultDatasetId !== saved.datasetId) {
+      throw new Error('The dataset does not belong to this run.');
     }
-
-    const finished = TERMINAL_STATUSES.has(
-      run.status
-    );
-
+    const finished = TERMINAL_STATUSES.has(run.status);
     const status = run.status;
-
-    const records =
-      !finished || status === 'SUCCEEDED'
-        ? await readDataset(saved.datasetId)
-        : [];
-
-    providers.push({
-      key: saved.key,
-      status,
-      finished,
-      startedAt:
-        run.startedAt ?? saved.startedAt,
-      records,
-    });
+    providers.push({ key: saved.key, runId:saved.runId, maxItemsPerStore:saved.maxItemsPerStore,maxItems:saved.maxItems, status, finished, finishedAt:run.finishedAt, startedAt: run.startedAt ?? saved.startedAt,
+      records: (!finished || status === 'SUCCEEDED') ? await readDataset(saved.datasetId) : [] });
   }
-
-  const finished = providers.every(
-    item => item.finished
-  );
-
-  // Keep usable results if one provider succeeds
-  // and the other fails. The adapter adds warnings.
-  const succeeded =
-    finished &&
-    providers.some(
-      item => item.status === 'SUCCEEDED'
-    );
-
-  const records = adaptActorResults(
-    providers,
-    job.query
-  );
-
-  records.at(-1).warnings.push(
-    ...(job.startWarnings ?? [])
-  );
-
-  return {
-    runId: job.runId,
-    datasetId: job.datasetId,
-    query: job.query,
-    postalCode,
-    status: finished
-      ? succeeded
-        ? 'SUCCEEDED'
-        : 'FAILED'
-      : 'RUNNING',
-    finished,
-    succeeded,
-    records,
-  };
+  const finished = providers.every(item => item.finished);
+  const succeeded = finished && providers.some(item => item.status === 'SUCCEEDED');
+  const records = adaptActorResults(providers, job.query);
+  records.at(-1).warnings.push(...(job.startWarnings ?? []));
+  return { runId: job.runId, datasetId: job.datasetId, query: job.query, postalCode,
+    status: finished ? (succeeded ? 'SUCCEEDED' : 'FAILED') : 'RUNNING',
+    finished, succeeded, records };
 }

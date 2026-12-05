@@ -1,3 +1,6 @@
+import { diagnoseMissing } from './match-diagnostics.js';
+import { priceReasons } from './offer-eligibility.js';
+import { readReportedBarcode, variantConflicts } from './product-identity.js';
 // Shared by the browser and server. No API requests are made here.
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 import { getComparisonKey } from './product-matching.js';
@@ -21,7 +24,7 @@ export function validateBasket(items) {
 }
 
 export function compareBasket(items, products, stores, prices, {
-  now = Date.now(), postalCode = null,
+  now = Date.now(), postalCode = null, observations = [], searchCoverage = [],
 } = {}) {
   validateBasket(items);
   const isReal = products.some(product => product.retailer);
@@ -38,6 +41,18 @@ export function compareBasket(items, products, stores, prices, {
     throw new Error('The basket contains products from a different or unknown postal code.');
   }
   const selectedArea = isReal ? [...selectedAreas][0] : null;
+  const conflictedBarcodes=new Set();
+  const byBarcode=new Map();
+  for(const product of [...products,...observations]){
+    if(area(product.postalCode)!==selectedArea)continue;
+    const collected=Date.parse(product.observedAt??product.fetchedAt);
+    if(Number.isFinite(collected)&&(now-collected>MAX_AGE_MS||collected>now+300000))continue;
+    const barcode=readReportedBarcode(product).reportedBarcode;
+    if(!barcode)continue;
+    const group=byBarcode.get(barcode)??[];
+    if(group.some(p=>variantConflicts(p,product).length))conflictedBarcodes.add(barcode);
+    group.push(product);byBarcode.set(barcode,group);
+  }
   const newest = new Map();
   for (const price of prices) {
     const product = productMap.get(price.productId);
@@ -45,6 +60,9 @@ export function compareBasket(items, products, stores, prices, {
         !Number.isSafeInteger(price.cents) || price.cents <= 0 ||
         product.provisional || price.provisional) continue;
     if (isReal) {
+      if(priceReasons(price,product,{now,postalCode:selectedArea,storeId:price.storeId}).length)continue;
+      const latest=observations.filter(row=>row.id===product.id&&row.storeId===price.storeId).sort((a,b)=>Date.parse(b.recordedAt??b.observedAt)-Date.parse(a.recordedAt??a.observedAt))[0];
+      if(latest&&Date.parse(latest.recordedAt??latest.observedAt)>=Date.parse(price.updatedAt)&&latest.priceEligibility?.eligible===false)continue;
       const date = Date.parse(price.updatedAt);
       if (product.storeId !== price.storeId || area(product.postalCode) !== selectedArea ||
           area(price.postalCode) !== selectedArea || !Number.isFinite(date) ||
@@ -66,15 +84,21 @@ export function compareBasket(items, products, stores, prices, {
       matchedName: product.name, size: product.size });
   }
   function offersFor(item) {
-    return offerGroups.get(getComparisonKey(productMap.get(item.productId))) ?? [];
+    const selected=productMap.get(item.productId);
+    return (offerGroups.get(getComparisonKey(selected))??[]).filter(offer=>{
+      const candidate=productMap.get(offer.matchedProductId);
+      const barcode=readReportedBarcode(candidate).reportedBarcode;
+      return candidate.id===selected.id || (!variantConflicts(selected,candidate).length&&!conflictedBarcodes.has(barcode));
+    }).filter(offer=>!isReal||!priceReasons(offer,productMap.get(offer.matchedProductId),{now,postalCode:selectedArea,storeId:offer.storeId,quantity:item.quantity}).length);
   }
-  function lineFor(item, offer) {
+  function lineFor(item, offer, store=null) {
     const product = productMap.get(item.productId);
     const subtotalCents = offer ? offer.cents * item.quantity : null;
     if (subtotalCents !== null && !Number.isSafeInteger(subtotalCents)) {
       throw new Error('The basket total is too large.');
     }
-    return { productId: item.productId, name: product.name, size: product.size,
+    const reason=!offer&&store&&isReal?diagnoseMissing(product,store,{products,prices,observations,searchCoverage,now,quantity:item.quantity,conflictedBarcodes}):null;
+    return { ...(reason??{}), productId: item.productId, name: product.name, size: product.size,
       quantity: item.quantity, matchedProductId: offer?.matchedProductId ?? null,
       matchedName: offer?.matchedName ?? null, cents: offer?.cents ?? null,
       subtotalCents, source: offer?.source ?? null, updatedAt: offer?.updatedAt ?? null };
@@ -88,7 +112,7 @@ export function compareBasket(items, products, stores, prices, {
     a.storeId - b.storeId || a.matchedProductId - b.matchedProductId;
   const storeResults = stores.map(store => {
     const lines = items.map(item => lineFor(item,
-      offersFor(item).filter(offer => offer.storeId === store.id).sort(sortOffers)[0]));
+      offersFor(item).filter(offer => offer.storeId === store.id).sort(sortOffers)[0],store));
     const missing = lines.filter(line => line.cents === null).map(line => `${line.name} (${line.size ?? 'package'})`);
     const complete = missing.length === 0;
     const subtotalCents = sum(lines);
@@ -119,4 +143,11 @@ export function compareBasket(items, products, stores, prices, {
     split: { complete: splitComplete, lines: splitLines, totalCents: splitCents,
       savingsCents: best && splitComplete ? best.subtotalCents - splitCents : null,
       storeCount: new Set(splitLines.filter(line => line.storeId !== null).map(line => line.storeId)).size } };
+}
+
+// Use this entry point when the complete catalog (including diagnostics) is available.
+export function compareCatalogBasket(items,catalog,options={}) {
+  return compareBasket(items,catalog.products,catalog.stores,catalog.prices,{
+    postalCode:catalog.postalCode,observations:catalog.observations??[],searchCoverage:catalog.searchCoverage??[],...options,
+  });
 }

@@ -1,121 +1,36 @@
-// Converts the new Actors' results into the format
-// our existing grocery catalog understands.
-// This file does not start any paid runs.
-
+// Preserve every observed supported product. Price rules run in the catalog,
+// so an excluded price can still explain a missing comparison.
 export function adaptActorResults(providers, query) {
-  const records = [];
-  const retailerStatus = {};
-  const warnings = [];
-
-  for (const provider of providers) {
-    const acceptedRetailers =
-      provider.key === 'loblaws'
-        ? ['nofrills', 'superstore']
-        : ['saveonfoods'];
-
-    const successful =
-      provider.status === 'SUCCEEDED';
-
-    for (const retailer of acceptedRetailers) {
-      retailerStatus[retailer] = {
-        status: successful ? 'success' : 'loading',
-      };
-
-      if (provider.finished && !successful) {
-        retailerStatus[retailer].status = 'failed';
-      }
+  const records=[], retailer_status={}, warnings=[], searchCoverage=[];
+  for(const provider of providers){
+    const accepted=provider.key==='loblaws'?['nofrills','superstore']:provider.key==='saveon'?['saveonfoods']:[];
+    const successful=provider.status==='SUCCEEDED';
+    const rows=(provider.records??[]).filter(row=>row&&accepted.includes(row.banner));
+    const perStore=provider.maxItemsPerStore??20;
+    const totalLimit=provider.maxItems??(provider.key==='loblaws'?perStore*2:perStore);
+    for(const retailer of accepted){
+      const count=rows.filter(row=>row.banner===retailer).length;
+      retailer_status[retailer]={status:successful?'success':provider.finished?'failed':'loading'};
+      searchCoverage.push({retailer,query,status:successful?'success':provider.finished?'failed':'loading',
+        runId:provider.runId??null,receivedCount:count,maxItemsPerStore:perStore,
+        possiblyTruncated:count>=perStore||rows.length>=totalLimit,
+        observedAt:provider.startedAt??null, finished:Boolean(provider.finished)});
     }
-
-    if (provider.finished && !successful) {
-      warnings.push(
-        `${provider.key}: ${provider.status}. ` +
-        'Its prices were not saved.'
-      );
-
-      continue;
-    }
-
-    for (const row of provider.records ?? []) {
-      if (
-        !row ||
-        !acceptedRetailers.includes(row.banner)
-      ) {
-        continue;
-      }
-
-      // Conditional prices need separate calculation rules.
-      // Ordinary points rewards are not deducted from prices.
-      const conditionalOffer =
-        row.has_loyalty_discount === true ||
-        row.member_price != null ||
-        row.multi_buy_deal != null ||
-        (
-          row.pc_optimum_offer != null &&
-          row.pc_optimum_offer !== 'PC Optimum Points'
-        ) ||
-        (
-          row.deal_type != null &&
-          row.deal_type !== ''
-        ) ||
-        (
-          Array.isArray(row.promotions) &&
-          row.promotions.length > 0
-        );
-
-      if (conditionalOffer) {
-        continue;
-      }
-
-      const onSale = row.is_on_sale === true;
-
-      const inStock =
-        String(row.stock_status).toLowerCase() ===
-          'in_stock' &&
-        row.is_available !== false &&
-        row.is_shoppable !== false;
-
-      records.push({
-        ...row,
-
-        _type: 'comparison',
-
-        // Preserve rewards separately from the cash price.
-        pointsOffer: row.pc_optimum_offer ?? null,
-        pc_optimum_offer: null,
-
-        retailer: row.banner,
-        store_id: row.location_id ?? row.location,
-        store: row.location_name ?? '',
-
-        matched_product: row.name,
-        query: row.search_term ?? query,
-        source_url: row.product_url,
-
-        currency: 'CAD',
-
-        availability: inStock
-          ? 'in_stock'
-          : 'unavailable',
-
-        // These Actors put the current selling price
-        // in "price", including when it is on sale.
-        sale_price: onSale ? row.price : null,
-        was_price: row.was_price ?? null,
-
-        // Loblaws' supplied export has no item timestamp.
-        // Use the run start as a conservative age bound.
-        // Never replace it with the current polling time.
-        scraped_at:
-          row.scraped_at ?? provider.startedAt,
+    if(provider.finished&&!successful){warnings.push(`${provider.key}: ${provider.status}. Its prices were not saved.`);continue;}
+    for(const row of rows){
+      const sale=row.is_on_sale===true;
+      records.push({...row,_type:'comparison',pricingModel:'retailer-current-price-v1',
+        retailer:row.banner,store_id:row.location_id??row.location,store:row.location_name??'',
+        matched_product:row.name,query:row.search_term??query,source_url:row.product_url,
+        currency:row.currency??'CAD',
+        availability:['in_stock','low_stock'].includes(String(row.stock_status).toLowerCase())&&(row.is_available==null||row.is_available===true)&&(row.is_shoppable==null||row.is_shoppable===true)?'in_stock':'unavailable',
+        sale_price:sale?row.price:null,was_price:row.was_price??null,
+        scraped_at:row.scraped_at??provider.startedAt,
+        observationRecordedAt:provider.finishedAt??(Number.isFinite(Date.parse(row.scraped_at))?row.scraped_at:provider.startedAt),
+        pointsOffer:row.pc_optimum_offer??null,
       });
     }
   }
-
-  records.push({
-    _type: 'run_meta',
-    retailer_status: retailerStatus,
-    warnings,
-  });
-
+  records.push({_type:'run_meta',retailer_status,warnings,searchCoverage});
   return records;
 }

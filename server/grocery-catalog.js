@@ -1,3 +1,4 @@
+import { evaluateRowPrice, priceReasons } from '../shared/offer-eligibility.js';
 import { getActiveStores } from '../shared/catalog-view.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -125,18 +126,16 @@ function emptyCatalog(postalCode = DEFAULT_POSTAL_CODE) {
     version: null,
     fetchedAt: null,
     excludedCount: 0,
+    observations: [],
+    searchCoverage: [],
+    diagnosticVersion: 1,
     postalCode,
     provisional: false,
     stale: true,
   };
 }
 export function priceIsStale(price, now = Date.now()) {
-  const timestamp = Date.parse(price?.updatedAt);
-  return (
-    !Number.isFinite(timestamp) ||
-    now - timestamp > MAX_AGE_MS ||
-    timestamp > now + MAX_FUTURE_TIME_MS
-  );
+  return priceReasons(price,null,{now}).some(code => ['timestamp_invalid','timestamp_future','price_expired','offer_expired','offer_not_started'].includes(code));
 }
 export function catalogIsStale(catalog, now = Date.now()) {
   return (
@@ -153,7 +152,7 @@ function withFreshness(catalog, now) {
   }));
   const freshIds = new Set(
     prices
-      .filter(price => !price.stale)
+      .filter(price => !price.stale && priceReasons(price,null,{now}).length===0)
       .map(price => price.productId)
   );
   return {
@@ -185,61 +184,24 @@ function toCents(value) {
   }
   return cents;
 }
-function readPackagePrice(row) {
-  // Membership offers need separate pricing rules.
-  if (row.pc_optimum_offer != null) return null;
-  const currentCents = toCents(row.price);
-  if (currentCents === null) return null;
-  const promotion =
-    typeof row.multi_buy_deal === 'string'
-      ? row.multi_buy_deal.trim()
-      : '';
-  // Reject unexpected promotion formats.
-  if (
-    row.multi_buy_deal != null &&
-    typeof row.multi_buy_deal !== 'string'
-  ) {
-    return null;
-  }
-  if (row.is_on_sale === false) {
-    // A "2 for $..." price may require buying two.
-    // Do not treat it as an unconditional single-package price.
-    if (row.sale_price != null || promotion) return null;
-    return {
-      cents: currentCents,
-      regularCents: null,
-      isOnSale: false,
-    };
-  }
-  if (row.is_on_sale !== true) return null;
-  const saleCents = toCents(row.sale_price);
-  const regularCents = toCents(row.was_price);
-  if (
-    saleCents === null ||
-    regularCents === null ||
-    currentCents !== saleCents ||
-    saleCents >= regularCents
-  ) {
-    return null;
-  }
-  if (promotion) {
-    // The uploaded dataset puts "SAVE $0.49" in
-    // multi_buy_deal, even though it is a simple discount.
-    // Accept only this precise, consistent discount format.
-    const discount = promotion.match(
-      /^SAVE\s+\$(\d+(?:\.\d{1,2})?)$/i
-    );
-    if (!discount) return null;
-    const discountCents = toCents(Number(discount[1]));
-    if (discountCents !== regularCents - saleCents) {
-      return null;
-    }
-  }
-  return {
-    cents: saleCents,
-    regularCents,
-    isOnSale: true,
-  };
+function readPackagePrice(row, now) {
+  const result=evaluateRowPrice(row,now);
+  return result.eligible?result:null;
+}
+function observedProduct(row, store, postalCode, partial, source) {
+  const size=typeof row.package_size==='string'?row.package_size.trim():'';
+  const productId=String(row.product_id??'').trim();
+  const id=stableId(`${store.retailer}:${store.storeId}:${productId}:${size.toLowerCase()}`);
+  return {id,name:typeof row.matched_product==='string'?row.matched_product.trim():'',
+    brand:store.chainName,reportedManufacturerBrand:readManufacturerBrand(row),...readReportedBarcode(row),
+    retailer:store.retailer,retailerProductId:productId,retailerStoreId:store.storeId,storeId:store.id,
+    storeName:store.name,postalCode,size,sourceUrl:source?.href??row.source_url??'',
+    fetchedAt:row.scraped_at,searchTerm:row.query,searchTerms:[row.query],imageUrl:row.image_url??null,provisional:partial};
+}
+function branchRecord(row,store){
+  return {id:store.id,name:store.name,chainName:store.chainName,retailer:store.retailer,retailerStoreId:store.storeId,color:store.color,
+    branchName:row.location_name??row.store??`Store ${store.storeId}`,address:row.location_address??null,
+    city:row.location_city??null,distanceKm:typeof row.distance_km==='number'&&Number.isFinite(row.distance_km)&&row.distance_km>=0?row.distance_km:null};
 }
 // partial: true prepares temporary results from a running Actor.
 // This function does not save anything to disk.
@@ -291,6 +253,7 @@ export function normalizeGroceries(
       ? [...meta.warnings]
       : [],
     provisional: partial,
+    searchCoverage: Array.isArray(meta?.searchCoverage) ? meta.searchCoverage : [],
   };
   catalog.storeStatuses = storeDefinitions.map(store => ({
     storeId: store.id,
@@ -349,7 +312,20 @@ export function normalizeGroceries(
     } catch {
       // Invalid source URLs are rejected below.
     }
-    const packagePrice = readPackagePrice(row);
+    const observed=observedProduct(row,store,postalCode,partial,source);
+    const evaluation=evaluateRowPrice(row,now);
+    const identityReasons=[];
+    if(typeof row.product_id!=='string'||!observed.retailerProductId||!observed.name)identityReasons.push('product_invalid');
+    if(typeof row.package_size!=='string'||!row.package_size.trim())identityReasons.push('package_unknown');
+    if(row.currency!=='CAD')identityReasons.push('currency_unsupported');
+    if(source?.protocol!=='https:'||!store.allowedHosts.includes(source?.hostname)||source?.username||source?.password)identityReasons.push('source_invalid');
+    catalog.observations.push({...observed,observedAt:row.scraped_at,recordedAt:row.observationRecordedAt??row.scraped_at,
+      priceEligibility:{...evaluation,eligible:evaluation.eligible&&!identityReasons.length,
+        reasonCodes:[...evaluation.reasonCodes,...identityReasons]},
+      identityReasons});
+    // A returned branch remains visible even when every offer is conditional.
+    if(!identityReasons.includes('source_invalid'))selectedStores.set(store.id,branchRecord(row,store));
+    const packagePrice = readPackagePrice(row,now);
     const cents = packagePrice?.cents ?? NaN;
     const valid =
       typeof row.product_id === 'string' &&
@@ -368,7 +344,7 @@ export function normalizeGroceries(
       Number.isSafeInteger(cents) &&
       cents > 0 &&
       Math.abs(row.price * 100 - cents) < 0.000001 &&
-      !priceIsStale({ updatedAt: row.scraped_at }, now) &&
+      !priceIsStale({ cents, updatedAt: row.scraped_at }, now) &&
       source?.protocol === 'https:' &&
       store.allowedHosts.includes(source.hostname) &&
       !source.username &&
@@ -464,6 +440,7 @@ export function normalizeGroceries(
       storeId: store.id,
       cents,
       regularCents: packagePrice.regularCents,
+      validUntil: packagePrice.validUntil,
       isOnSale: packagePrice.isOnSale,
       source: source.href,
       updatedAt: row.scraped_at,
@@ -564,6 +541,18 @@ function mergeCatalogs(previous, incoming, now) {
       prices.set(key, price);
     }
   }
+  const observations=new Map((previous.observations??[]).map(row=>[`${row.storeId}:${row.id}`,row]));
+  for(const row of incoming.observations??[]){
+    const key=`${row.storeId}:${row.id}`,old=observations.get(key);
+    const incomingTime=Date.parse(row.recordedAt??row.observedAt),oldTime=Date.parse(old?.recordedAt??old?.observedAt);
+    if(!old||!Number.isFinite(oldTime)||Number.isFinite(incomingTime)&&incomingTime>=oldTime){
+      observations.set(key,row);
+      const oldPrice=prices.get(key);
+      if(!row.priceEligibility.eligible&&oldPrice&&(!Number.isFinite(incomingTime)||incomingTime>=Date.parse(oldPrice.updatedAt)))prices.delete(key);
+    }
+  }
+  const coverage=new Map((previous.searchCoverage??[]).map(row=>[JSON.stringify([row.retailer,queryKey(row.query)]),row]));
+  for(const row of incoming.searchCoverage??[])coverage.set(JSON.stringify([row.retailer,queryKey(row.query)]),row);
   const history = new Map(
     (previous.searchHistory ?? []).map(entry => [
       entry.key,
@@ -584,6 +573,7 @@ function mergeCatalogs(previous, incoming, now) {
     warnings: incoming.warnings,
     excludedCount: incoming.excludedCount,
     missingQueries: incoming.missingQueries,
+    searchCoverage: incoming.searchCoverage,
   };
   history.set(key, lastSearch);
   const stores = new Map(
@@ -596,6 +586,8 @@ function mergeCatalogs(previous, incoming, now) {
     {
       ...incoming,
       activeStoreIds: incoming.stores.map(store => store.id),
+      observations: [...observations.values()],
+      searchCoverage: [...coverage.values()],
       products: [...products.values()],
       prices: [...prices.values()],
       stores: [...stores.values()],
