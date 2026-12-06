@@ -32,7 +32,7 @@ test('wrong branch and expired approvals cannot create a completed basket',()=>{
 });
 test('suggestions keep size, bread type and explicit variants distinct',()=>{
  assert.equal(isSuggestedAlternative({name:'Ancient Grains Bread',size:'600 g'},{name:'White Bread',size:'600 g'}),false);
- assert.equal(isSuggestedAlternative({name:'Ancient Grains Bread',size:'600 g'},{name:'Ancient Grains Bread',size:'400 g'}),false);
+ assert.equal(isSuggestedAlternative({name:'Ancient Grains Bread',size:'600 g'},{name:'Ancient Grains Bread',size:'400 g'}),true);
 });
 test('unrelated grocery products and unsupported types never become alternatives',()=>{
  const bread={name:'Ancient Grains Bread',size:'600 g'};
@@ -48,7 +48,7 @@ test('best bread suggestion ranks matching ancient-grain style before cheap unre
  const candidates=eligibleAlternatives(items[0],target.storeId,catalog,{now});
  assert.ok(candidates.length);assert.match(candidates[0].product.name,/ancient/i);
  assert.ok(candidates.every(c=>/bread/i.test(c.product.name)));
- assert.ok(candidates.every(c=>c.product.size==='600 g'));
+ assert.ok(candidates.every(c=>c.plan.supplied>=c.plan.wanted));
  for(let i=1;i<candidates.length;i++)assert.ok(candidates[i-1].score>=candidates[i].score);
  const excluded=candidates[0].product.id;
  assert.ok(!eligibleAlternatives(items[0],target.storeId,catalog,{now,excludedProductIds:[excluded]}).some(c=>c.product.id===excluded));
@@ -74,4 +74,49 @@ test('branches with no suitable alternative are explicitly excluded',async()=>{
  const saveOnly={...catalog,products:catalog.products.filter(p=>p.storeId===original.storeId)};
  const flow=prepareAlternativeComparison(items,saveOnly,{}, {now});
  assert.equal(flow.excludedStoreIds.length,2);assert.equal(flow.validStores.length,1);assert.equal(flow.ready,true);
+});
+
+test('flexible count mass and volume use whole packages and expose surplus',async()=>{
+ const {packagePlan}=await import('../shared/basket-alternatives.js');
+ assert.deepEqual(packagePlan('30 ea','12 ea'),{packages:3,wanted:30,supplied:36,extra:6,unit:'items'});
+ assert.equal(packagePlan('30 ea','12 ea',2).packages,5);
+ assert.equal(packagePlan('1 L','250 ml').packages,4);
+ assert.equal(packagePlan('600 g','400 g').extra,200);
+ assert.equal(packagePlan('30 ea','500 g'),null);
+ assert.equal(packagePlan('unknown','12 ea'),null);
+ assert.equal(packagePlan('1000 ea','1 ea'),null);
+});
+test('organics and free range require explicit preference opt-in; diet cannot be relaxed',async()=>{
+ const {alternativeFit}=await import('../shared/basket-alternatives.js');
+ const egg={name:'Organics Free-Range Large Brown Eggs',size:'30 ea'};
+ assert.ok(alternativeFit(egg,{name:'Organic Free Range Large Brown Eggs',size:'12 ea'}));
+ assert.equal(alternativeFit(egg,{name:'Large Brown Eggs',size:'12 ea'}),null);
+ const relaxed=alternativeFit(egg,{name:'Large Brown Eggs',size:'12 ea'},{allowPreferenceDifferences:true});
+ assert.ok(relaxed.differences.some(d=>d.includes('organic')));assert.ok(relaxed.differences.some(d=>d.includes('free-range')));
+ assert.equal(alternativeFit({name:'Gluten Free Bread',size:'600 g'},{name:'Bread',size:'400 g'},{allowPreferenceDifferences:true}),null);
+});
+test('replacement totals use purchased cartons, not original basket quantity',()=>{
+ const candidate=catalog.products.find(p=>p.storeId===target.storeId);
+ const transformed={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'30 ea'}:p.id===candidate.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'12 ea'}:p)};
+ const choice=eligibleAlternatives([{productId:original.id,quantity:1}][0],target.storeId,transformed,{now}).find(c=>c.product.id===candidate.id);
+ assert.ok(choice);assert.equal(choice.line.quantity,3);
+ const result=compareWithAlternatives([{productId:original.id,quantity:1}],transformed,{[`${target.storeId}:${original.id}`]:candidate.id},{now});
+ const store=result.stores.find(s=>s.storeId===target.storeId);
+ assert.equal(store.totalCents,choice.line.cents*3);assert.equal(store.lines[0].packagePlan.extra,6);
+});
+test('manual replacement counts update costs, shortfall and final quantity',async()=>{
+ const {alternativeQuantityKey}=await import('../shared/basket-alternatives.js');
+ const item={productId:original.id,quantity:1};
+ const candidate=catalog.products.find(p=>p.storeId===target.storeId);
+ const c={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Large Brown Eggs',size:'30 ea'}:p.id===candidate.id?{...p,name:'Large Brown Eggs',size:'12 ea'}:p)};
+ const key=alternativeQuantityKey(item,target.storeId,candidate.id);
+ for(const count of [1,2,3,4]){
+  const opts={now,quantityOverrides:{[key]:count}};
+  const choice=eligibleAlternatives(item,target.storeId,c,opts).find(p=>p.product.id===candidate.id);
+  assert.equal(choice.line.quantity,count);assert.equal(choice.plan.supplied,count*12);
+  assert.equal(choice.plan.shortfall,Math.max(0,30-count*12));
+  const result=compareWithAlternatives([item],c,{[`${target.storeId}:${original.id}`]:candidate.id},opts).stores.find(s=>s.storeId===target.storeId);
+  assert.equal(result.totalCents,choice.line.cents*count);assert.equal(result.hasShortfall,count<3);assert.equal(result.lines[0].quantity,count);
+ }
+ for(const count of [0,-1,100,1.5,'2'])assert.ok(!eligibleAlternatives(item,target.storeId,c,{now,quantityOverrides:{[key]:count}}).some(p=>p.product.id===candidate.id));
 });
