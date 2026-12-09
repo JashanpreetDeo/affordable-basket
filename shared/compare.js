@@ -1,5 +1,6 @@
 import { diagnoseMissing } from './match-diagnostics.js';
 import { priceReasons, packageTotal, allocatePackageTotals } from './offer-eligibility.js';
+import { validBasketAmount, amountFitsProduct, isWeightProduct } from './weight-pricing.js';
 import { readReportedBarcode, variantConflicts } from './product-identity.js';
 // Shared by the browser and server. No API requests are made here.
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -14,8 +15,7 @@ export function validateBasket(items) {
   const seen = new Set();
   for (const item of items) {
     if (!item || !Number.isSafeInteger(item.productId) ||
-        !Number.isSafeInteger(item.quantity) || item.quantity < 1 ||
-        item.quantity > 99 || seen.has(item.productId)) {
+        !validBasketAmount(item) || seen.has(item.productId)) {
       throw new Error('Each product needs a unique ID and a quantity from 1 to 99.');
     }
     seen.add(item.productId);
@@ -34,6 +34,9 @@ export function compareBasket(items, products, stores, prices, {
   if (items.some(item => !productMap.has(item.productId))) {
     throw new Error('The basket contains an unknown product. Remove it or search for it again.');
   }
+  if (items.some(item=>!amountFitsProduct(item,productMap.get(item.productId)))) {
+    throw new Error('Choose a weight for loose items and a package quantity for packaged products.');
+  }
   const area = value => text(value).replace(/\s/g, '');
   const selectedAreas = new Set(items.map(item => area(productMap.get(item.productId).postalCode)));
   if (isReal && (selectedAreas.size !== 1 || selectedAreas.has('') ||
@@ -42,11 +45,18 @@ export function compareBasket(items, products, stores, prices, {
   }
   const selectedArea = isReal ? [...selectedAreas][0] : null;
   const conflictedBarcodes=new Set();
+  const conflictedProduceKeys=new Set();
+  const byProduce=new Map();
   const byBarcode=new Map();
   for(const product of [...products,...observations]){
     if(area(product.postalCode)!==selectedArea)continue;
     const collected=Date.parse(product.fetchedAt??product.observedAt);
     if(Number.isFinite(collected)&&(now-collected>MAX_AGE_MS||collected>now+300000))continue;
+    if(isWeightProduct(product)) {
+      const key=getComparisonKey(product),group=byProduce.get(key)??[];
+      if(group.some(other=>variantConflicts(other,product).length))conflictedProduceKeys.add(key);
+      group.push(product);byProduce.set(key,group);
+    }
     const barcode=readReportedBarcode(product).reportedBarcode;
     if(!barcode)continue;
     const group=byBarcode.get(barcode)??[];
@@ -86,26 +96,29 @@ export function compareBasket(items, products, stores, prices, {
   const groupQuantities = new Map();
   for (const item of items) {
     const key = getComparisonKey(productMap.get(item.productId));
-    groupQuantities.set(key, (groupQuantities.get(key) ?? 0) + item.quantity);
+    groupQuantities.set(key, (groupQuantities.get(key) ?? 0) + (item.weightGrams??item.quantity));
   }
-  const purchaseQuantity = item => groupQuantities.get(getComparisonKey(productMap.get(item.productId)));
+  const purchaseAmount = item => isWeightProduct(productMap.get(item.productId))
+    ? {quantity:1,weightGrams:groupQuantities.get(getComparisonKey(productMap.get(item.productId)))}
+    : {quantity:groupQuantities.get(getComparisonKey(productMap.get(item.productId)))};
   function offersFor(item) {
     const selected=productMap.get(item.productId);
     return (offerGroups.get(getComparisonKey(selected))??[]).filter(offer=>{
       const candidate=productMap.get(offer.matchedProductId);
       const barcode=readReportedBarcode(candidate).reportedBarcode;
-      return candidate.id===selected.id || (!variantConflicts(selected,candidate).length&&!conflictedBarcodes.has(barcode));
-    }).filter(offer=>!isReal||!priceReasons(offer,productMap.get(offer.matchedProductId),{now,postalCode:selectedArea,storeId:offer.storeId,quantity:purchaseQuantity(item)}).length);
+      return candidate.id===selected.id || (!variantConflicts(selected,candidate).length&&!conflictedBarcodes.has(barcode)&&!conflictedProduceKeys.has(getComparisonKey(selected)));
+    }).filter(offer=>!isReal||!priceReasons(offer,productMap.get(offer.matchedProductId),{now,postalCode:selectedArea,storeId:offer.storeId,...purchaseAmount(item)}).length);
   }
   function lineFor(item, offer, store=null) {
     const product = productMap.get(item.productId);
-    const subtotalCents = offer ? packageTotal(offer, item.quantity) : null;
+    const subtotalCents = offer ? packageTotal(offer, item.quantity, item.weightGrams) : null;
     if (subtotalCents !== null && !Number.isSafeInteger(subtotalCents)) {
       throw new Error('The basket total is too large.');
     }
-    const reason=!offer&&store&&isReal?diagnoseMissing(product,store,{products,prices,observations,searchCoverage,now,quantity:purchaseQuantity(item),conflictedBarcodes}):null;
+    const reason=!offer&&store&&isReal?diagnoseMissing(product,store,{products,prices,observations,searchCoverage,now,...purchaseAmount(item),conflictedBarcodes,conflictedProduceKeys}):null;
     return { ...(reason??{}), productId: item.productId, name: product.name, size: product.size,
       quantity: item.quantity, matchedProductId: offer?.matchedProductId ?? null,
+      ...(item.weightGrams!==undefined?{weightGrams:item.weightGrams,estimated:true,weightRate:offer?.weightRate??null}:{}),
       matchedName: offer?.matchedName ?? null, cents: offer?.cents ?? null,
       subtotalCents, promotionLabel: offer?.multibuy?.label ?? null, source: offer?.source ?? null, updatedAt: offer?.updatedAt ?? null };
   }
@@ -117,7 +130,7 @@ export function compareBasket(items, products, stores, prices, {
   function reprice(lines, storeId = null) {
     const entries = lines.flatMap((line, index) => {
       const price = newest.get(`${line.matchedProductId}:${line.storeId ?? storeId}`);
-      return line.cents != null && price ? [{key:index, price, quantity:line.quantity}] : [];
+      return line.cents != null && price ? [{key:index, price, quantity:line.quantity,...(line.weightGrams!==undefined?{weightGrams:line.weightGrams}:{})}] : [];
     });
     const totals = allocatePackageTotals(entries);
     return lines.map((line,index) => {
@@ -128,11 +141,12 @@ export function compareBasket(items, products, stores, prices, {
         : {...line, subtotalCents};
     });
   }
-  const sortOffers = quantity => (a, b) => packageTotal(a, quantity) - packageTotal(b, quantity) ||
+  const quote = (offer,amount) => packageTotal(offer,amount.quantity,amount.weightGrams);
+  const sortOffers = amount => (a, b) => quote(a,amount) - quote(b,amount) ||
     a.storeId - b.storeId || a.matchedProductId - b.matchedProductId;
   const storeResults = stores.map(store => {
     const lines = reprice(items.map(item => lineFor(item,
-      offersFor(item).filter(offer => offer.storeId === store.id).sort(sortOffers(purchaseQuantity(item)))[0],store)), store.id);
+      offersFor(item).filter(offer => offer.storeId === store.id).sort(sortOffers(purchaseAmount(item)))[0],store)), store.id);
     const missing = lines.filter(line => line.cents === null).map(line => `${line.name} (${line.size ?? 'package'})`);
     const complete = missing.length === 0;
     const subtotalCents = sum(lines);
@@ -141,6 +155,7 @@ export function compareBasket(items, products, stores, prices, {
       branchName: store.branchName ?? store.name.split(' · ').slice(1).join(' · '),
       address: store.address ?? null, distanceKm: store.distanceKm ?? null,
       complete, missing, lines,
+      estimated:lines.some(line=>line.estimated),
       subtotalCents, totalCents: complete ? subtotalCents : null };
   });
   const complete = storeResults.filter(store => store.complete)
@@ -149,16 +164,16 @@ export function compareBasket(items, products, stores, prices, {
   const bestSingleStoreIds = best ? complete.filter(store =>
     store.subtotalCents === best.subtotalCents).map(store => store.storeId) : [];
   const splitLines = reprice(items.map(item => {
-    const offers = [...offersFor(item)].sort(sortOffers(purchaseQuantity(item)));
+    const offers = [...offersFor(item)].sort(sortOffers(purchaseAmount(item)));
     const offer = offers[0];
     return { ...lineFor(item, offer), storeId: offer?.storeId ?? null,
       storeName: storeMap.get(offer?.storeId)?.name ?? null,
-      tiedStoreIds: offer ? [...new Set(offers.filter(candidate => packageTotal(candidate,purchaseQuantity(item)) === packageTotal(offer,purchaseQuantity(item)))
+      tiedStoreIds: offer ? [...new Set(offers.filter(candidate => quote(candidate,purchaseAmount(item)) === quote(offer,purchaseAmount(item)))
         .map(candidate => candidate.storeId))] : [] };
   }));
   const splitComplete = splitLines.every(line => line.cents !== null);
   const splitCents = splitComplete ? sum(splitLines) : null;
-  return { stores: storeResults, bestSingleStoreId: best?.storeId ?? null,
+  return { stores: storeResults, estimated:items.some(item=>item.weightGrams!==undefined), bestSingleStoreId: best?.storeId ?? null,
     bestSingleStoreIds, tied: bestSingleStoreIds.length > 1,
     split: { complete: splitComplete, lines: splitLines, totalCents: splitCents,
       savingsCents: best && splitComplete ? best.subtotalCents - splitCents : null,

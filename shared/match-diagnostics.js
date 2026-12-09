@@ -1,6 +1,6 @@
 import { normalizeText, normalizeName, normalizeArea, normalizePackage, normalizeBrand,
   readManufacturerBrand, readReportedBarcode } from './product-identity.js';
-import { explainIdentity } from './product-matching.js';
+import { explainIdentity, getComparisonKey } from './product-matching.js';
 import { priceReasons, MAX_PRICE_AGE_MS } from './offer-eligibility.js';
 export const reasonMessages = Object.freeze({
   barcode_missing:'A barcode is missing; this match needs review.',
@@ -16,7 +16,14 @@ export const reasonMessages = Object.freeze({
   membership_offer:'This price requires membership or loyalty conditions.', multibuy_offer:'This offer requires a multiple-item purchase.',
   quantity_condition:'This price has quantity conditions that are not included in this comparison.', promotion_unconfirmed:'The promotion conditions need review.',
   price_conflicting:'The reported price fields disagree.', price_unconfirmed:'The selling price could not be confirmed.',
-  unavailable:'The returned listing is unavailable at this branch.', variable_weight:'This item is sold by weight, not as a fixed-price package.',
+  unavailable:'The returned listing is unavailable at this branch.', variable_weight:'This saved listing needs an updated weight price. Search again to update it.',
+  weight_price_missing:'The retailer did not provide a usable price per unit of weight.',
+  weight_price_invalid:'The weight price is missing its amount or unit.',
+  weight_price_conflicting:'The reported weight prices disagree.',
+  weight_invalid:'Choose a valid weight for this product.',
+  selling_type_unknown:'The retailer did not confirm how this item is sold.',
+  purchase_unit_mismatch:'This listing uses a different purchase unit; choose it as an alternative.',
+  produce_identity_unconfirmed:'No confirmed equivalent loose produce listing was found in the saved results.',
   different_area:'The saved offer belongs to another postal area.', different_branch:'The matching offer belongs to a different branch.',
   search_in_progress:'This search is still in progress.', search_failed:'This retailer search did not complete successfully.',
   search_expired:'The last search for this product is over 24 hours old.',
@@ -26,7 +33,7 @@ export const reasonMessages = Object.freeze({
 });
 const priority=['variant_conflict','barcode_conflicting','barcode_invalid','different_area','different_branch',
  'source_invalid','price_expired','timestamp_invalid','timestamp_future','offer_expired','offer_not_started',
- 'membership_offer','multibuy_offer','quantity_condition','promotion_unconfirmed','unavailable','variable_weight',
+ 'membership_offer','multibuy_offer','quantity_condition','promotion_unconfirmed','unavailable','weight_price_conflicting','weight_price_missing','weight_price_invalid','weight_invalid','purchase_unit_mismatch','selling_type_unknown','variable_weight',
  'price_invalid','price_conflicting','price_unconfirmed','barcode_different','package_mismatch','brand_mismatch',
  'barcode_missing','brand_missing','package_unknown','search_failed','search_in_progress','search_expired',
  'result_limit_possible','not_returned_in_results','price_missing','review_needed','coverage_unknown'];
@@ -44,7 +51,7 @@ function related(left,right){
   const sameBrand=brandA&&brandB&&normalizeBrand(brandA)===normalizeBrand(brandB);
   return overlap>=2?overlap+(sameBrand?2:0):overlap&&sameBrand&&normalizePackage(left.size)===normalizePackage(right.size)?2:0;
 }
-export function diagnoseMissing(selected, store, {products=[],prices=[],observations=[],searchCoverage=[],now=Date.now(),quantity=1,conflictedBarcodes=new Set()}={}) {
+export function diagnoseMissing(selected, store, {products=[],prices=[],observations=[],searchCoverage=[],now=Date.now(),quantity=1,weightGrams,conflictedBarcodes=new Set(),conflictedProduceKeys=new Set()}={}) {
   const observed=new Map(products.map(p=>[`${p.storeId}:${p.id}`,p]));
   for(const row of observations){
     const key=`${row.storeId}:${row.id}`,old=observed.get(key);
@@ -58,12 +65,13 @@ export function diagnoseMissing(selected, store, {products=[],prices=[],observat
     const barcode=readReportedBarcode(product).reportedBarcode;
     const reasons=[...identity.reasonCodes];
     if(selected.id!==product.id&&barcode&&conflictedBarcodes.has(barcode))reasons.push('variant_conflict');
+    if(selected.id!==product.id&&getComparisonKey(selected)===getComparisonKey(product)&&conflictedProduceKeys.has(getComparisonKey(selected)))reasons.push('variant_conflict');
     if(identity.matched){
       if(product.priceEligibility)reasons.push(...product.priceEligibility.reasonCodes,
-        ...priceReasons({cents:product.priceEligibility.cents,updatedAt:product.observedAt,validUntil:product.priceEligibility.validUntil,validFrom:product.priceEligibility.validFrom,timeZone:product.priceEligibility.timeZone,maxQuantity:product.priceEligibility.maxQuantity,multibuy:product.priceEligibility.multibuy},product,{now,postalCode:selected.postalCode,storeId:store.id,quantity}));
+        ...priceReasons({...product.priceEligibility,updatedAt:product.observedAt},product,{now,postalCode:selected.postalCode,storeId:store.id,quantity,weightGrams}));
       else {
         const offers=prices.filter(p=>p.productId===product.id&&p.storeId===store.id).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
-        reasons.push(...priceReasons(offers[0],product,{now,postalCode:selected.postalCode,storeId:store.id,quantity}));
+        reasons.push(...priceReasons(offers[0],product,{now,postalCode:selected.postalCode,storeId:store.id,quantity,weightGrams}));
       }
     }
     details.push({candidateProductId:product.id,name:product.name,sourceUrl:product.sourceUrl,identityMatched:identity.matched,...reasonSummary(reasons)});

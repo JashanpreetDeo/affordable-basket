@@ -194,4 +194,5 @@ a.ab-nav-basket.ab-nav-basket-active { background:transparent; border:0; box-sha
 .ab-alternative-card .ab-alt-quantity button { width:36px; height:36px; margin:0; padding:0; font-size:1.2rem; background:#edf6f1; color:#075e4d; border:1px solid #b9d6ca; }
 .ab-alternative-card .ab-alt-quantity button:disabled { opacity:.4; cursor:not-allowed; }
 .ab-alt-quantity span { min-width:24px; text-align:center; font-weight:700; }
+.ab-unresolved-item { padding:12px 14px; border-radius:10px; background:#f6f8f5; color:#526b60; line-height:1.5; font-size:.9rem; }
 .ab-alternative-card .ab-alt-quantity { margin-top:auto; padding-top:14px; justify-content:flex-end; }

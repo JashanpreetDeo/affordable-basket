@@ -252,28 +252,57 @@ async function readDataset(datasetId) {
   );
 }
 
-// Existing search manager treats this pair of provider runs as one search.
+// Keep each existing provider read independent. A slow retailer request must not
+// hold back another provider's completed data. This never starts a new run.
+const progressCache = new WeakMap();
+const PROGRESS_RESPONSE_WAIT_MS = 1500;
+
 export async function readGroceryRun(job) {
   const postalCode = normalizePostalCode(job.postalCode ?? DEFAULT_POSTAL_CODE);
   if (!Array.isArray(job.runs) || !job.runs.length) {
     throw new Error('This search used the previous data source. Check Apify Runs before starting a new search.');
   }
-  const providers = [];
-  for (const saved of job.runs) {
-    const { data: run } = await apifyRequest(`/actor-runs/${validateId(saved.runId)}`);
-    if (run?.id !== saved.runId || run.defaultDatasetId !== saved.datasetId) {
-      throw new Error('The dataset does not belong to this run.');
-    }
-    const finished = TERMINAL_STATUSES.has(run.status);
-    const status = run.status;
-    providers.push({ key: saved.key, runId:saved.runId, maxItemsPerStore:saved.maxItemsPerStore,maxItems:saved.maxItems, status, finished, finishedAt:run.finishedAt, startedAt: run.startedAt ?? saved.startedAt,
-      records: (!finished || status === 'SUCCEEDED') ? await readDataset(saved.datasetId) : [] });
+  let states = progressCache.get(job);
+  if (!states) {
+    states = job.runs.map(saved => ({saved, value:null, pending:null, errors:0}));
+    progressCache.set(job,states);
   }
+  const tasks = [];
+  for (const state of states) {
+    if (state.value?.finished) continue;
+    if (!state.pending) {
+      state.pending = (async () => {
+        const saved = state.saved;
+        const {data:run} = await apifyRequest(`/actor-runs/${validateId(saved.runId)}`);
+        if (run?.id !== saved.runId || run.defaultDatasetId !== saved.datasetId) {
+          throw new Error('The dataset does not belong to this run.');
+        }
+        const finished = TERMINAL_STATUSES.has(run.status);
+        const records = !finished || run.status === 'SUCCEEDED' ? await readDataset(saved.datasetId) : [];
+        // Publish status and its checked dataset together. A status alone is not usable data.
+        state.value = {key:saved.key,runId:saved.runId,maxItemsPerStore:saved.maxItemsPerStore,maxItems:saved.maxItems,
+          status:run.status,finished,finishedAt:run.finishedAt,startedAt:run.startedAt??saved.startedAt,records};
+        state.errors = 0;
+      })().catch(() => {state.errors++;}).finally(() => {state.pending=null;});
+    }
+    tasks.push(state.pending);
+  }
+  if (tasks.length) {
+    let timer;
+    try {
+      await Promise.race([...tasks,new Promise(resolve => {timer=setTimeout(resolve,PROGRESS_RESPONSE_WAIT_MS);})]);
+    } finally {clearTimeout(timer);}
+  }
+  // Return ready data even if another provider cannot be checked. The browser
+  // pauses automatic polling after repeated failures and can resume with GET.
+  const progressPaused=states.some(state=>!state.value?.finished&&state.errors>=3);
+  const providers = states.map(state => state.value ?? {key:state.saved.key,runId:state.saved.runId,
+    maxItemsPerStore:state.saved.maxItemsPerStore,maxItems:state.saved.maxItems,
+    status:'RUNNING',finished:false,startedAt:state.saved.startedAt,records:[]});
   const finished = providers.every(item => item.finished);
   const succeeded = finished && providers.some(item => item.status === 'SUCCEEDED');
-  const records = adaptActorResults(providers, job.query);
-  records.at(-1).warnings.push(...(job.startWarnings ?? []));
-  return { runId: job.runId, datasetId: job.datasetId, query: job.query, postalCode,
-    status: finished ? (succeeded ? 'SUCCEEDED' : 'FAILED') : 'RUNNING',
-    finished, succeeded, records };
+  const records = adaptActorResults(providers,job.query);
+  records.at(-1).warnings.push(...(job.startWarnings??[]));
+  return {runId:job.runId,datasetId:job.datasetId,query:job.query,postalCode,
+    status:finished?(succeeded?'SUCCEEDED':'FAILED'):'RUNNING',finished,succeeded,progressPaused,records};
 }

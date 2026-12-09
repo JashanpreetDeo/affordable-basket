@@ -6,7 +6,7 @@ export function CloudBasketControls({accountId,postalCode,items,products,disable
  const [revision,setRevision]=useState(null),[exists,setExists]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const active=useRef(true),lock=useRef(false),lastSignature=useRef(null);
  const service=supabase?createCloudBasketService(supabase):null;
- const signature=JSON.stringify(items.map(i=>[i.productId,i.quantity]));
+ const signature=JSON.stringify(items.map(i=>[i.productId,i.quantity,i.weightGrams]));
  useEffect(()=>{
   active.current=true;let valid=true;
   if(!service||!accountId)return ()=>{active.current=false;};
@@ -25,7 +25,7 @@ export function CloudBasketControls({accountId,postalCode,items,products,disable
    if(!active.current)return;
    setRevision(data.revision);setExists(data.exists);
    if(load){
-    if(data.exists){lastSignature.current=JSON.stringify(data.items.map(i=>[i.productId,i.quantity]));setMessage('Your saved basket is loaded.');await onLoad(data.items);}
+    if(data.exists){lastSignature.current=JSON.stringify(data.items.map(i=>[i.productId,i.quantity,i.weightGrams]));setMessage('Your saved basket is loaded.');await onLoad(data.items);}
     else setMessage('No basket has been saved for this postal code yet.');
    }else setMessage('Cloud basket checked. Choose Load saved basket to open it.');
   }catch(err){if(active.current)setError(cloudBasketError(err));}

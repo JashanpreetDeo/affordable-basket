@@ -1,6 +1,7 @@
+import { isWeightRow, isWeightProduct, readWeightPrice, validWeightRate, validWeight, weightTotal } from './weight-pricing.js';
 // Product identity is independent of price and promotion eligibility.
 export const MAX_PRICE_AGE_MS = 24 * 60 * 60 * 1000;
-export const PRICING_RULES_VERSION = 2;
+export const PRICING_RULES_VERSION = 3;
 // Current service area. Adapters can supply each branch's IANA time zone.
 export const DEFAULT_STORE_TIME_ZONE = 'America/Vancouver';
 const MAX_PURCHASE_QUANTITY = 50 * 99;
@@ -70,7 +71,7 @@ function validMultibuy(offer, unitCents) {
 }
 
 export function priceReasons(price, product, {
-  now = Date.now(), postalCode = null, storeId = null, quantity = 1,
+  now = Date.now(), postalCode = null, storeId = null, quantity = 1, weightGrams,
 } = {}) {
   if (!price) return ['price_missing'];
   const reasons = [];
@@ -79,6 +80,11 @@ export function priceReasons(price, product, {
   if (postalCode && (area(product?.postalCode) !== area(postalCode) || area(price.postalCode) !== area(postalCode))) reasons.push('different_area');
   if (storeId != null && (price.storeId !== storeId || product?.storeId !== storeId)) reasons.push('different_branch');
   if (!Number.isSafeInteger(price.cents) || price.cents <= 0) reasons.push('price_invalid');
+  const weighted = price.pricingBasis === 'weight';
+  if (weighted && (!validWeightRate(price.weightRate) || price.cents !== weightTotal(price.weightRate,1000))) reasons.push('weight_price_invalid');
+  if (product && isWeightProduct(product) !== weighted) reasons.push('purchase_unit_mismatch');
+  if (weightGrams !== undefined && (!weighted || !Number.isSafeInteger(weightGrams) || weightGrams < 1 || weightGrams > 50*100_000)) reasons.push('weight_invalid');
+  if (weighted && (price.multibuy != null || price.maxQuantity != null)) reasons.push('quantity_condition');
   const timestamp = typeof price.updatedAt === 'string' ? Date.parse(price.updatedAt) : NaN;
   if (!Number.isFinite(timestamp)) reasons.push('timestamp_invalid');
   else if (timestamp > now + 300000) reasons.push('timestamp_future');
@@ -119,9 +125,12 @@ export function evaluateRowPrice(row, now = Date.now()) {
   const timeZone = row.timeZone ?? row.location_time_zone ?? row.location_timezone ?? DEFAULT_STORE_TIME_ZONE;
   const currentModel = row.pricingModel === 'retailer-current-price-v1';
   const separateLoyaltyPrice = currentModel && row.pricingProvider === 'loblaws';
-  if (row.selling_type !== 'by_unit') reasons.push('variable_weight');
+  const weighted = isWeightRow(row);
+  const weight = weighted ? readWeightPrice(row) : null;
+  if (weighted) reasons.push(...weight.reasonCodes);
+  else if (row.selling_type !== 'by_unit') reasons.push('selling_type_unknown');
   if (row.availability !== 'in_stock') reasons.push('unavailable');
-  if (cents === null) reasons.push('price_invalid');
+  if (!weighted && cents === null) reasons.push('price_invalid');
   if (row.has_loyalty_discount === true || /member|loyalty/i.test(row.price_source ?? '') ||
       (row.member_price != null && !separateLoyaltyPrice)) reasons.push('membership_offer');
   if (row.has_loyalty_discount != null && typeof row.has_loyalty_discount !== 'boolean') reasons.push('promotion_unconfirmed');
@@ -156,6 +165,8 @@ export function evaluateRowPrice(row, now = Date.now()) {
   if (type && !['SALE', 'REGULAR', 'MULTI', 'LIMIT'].includes(type)) reasons.push('promotion_unconfirmed');
   if ((type === 'MULTI' || (row.multi_buy_deal != null && row.multi_buy_deal !== '' && !plainDiscount(row.multi_buy_deal, cents, regular))) && !multibuy) reasons.push('multibuy_offer');
   if (multibuy && (!currentModel || !validMultibuy(multibuy, cents))) reasons.push('promotion_unconfirmed');
+  // Package-count deals and limits cannot be applied to kilograms without their own terms.
+  if (weighted && (multibuy || maxQuantity != null || type === 'MULTI' || type === 'LIMIT')) reasons.push('quantity_condition');
   if (row.is_on_sale !== true && row.is_on_sale !== false) reasons.push('price_unconfirmed');
   if (sale) {
     if (!currentModel && (toCents(row.sale_price) !== cents || regular === null)) reasons.push('price_unconfirmed');
@@ -179,17 +190,25 @@ export function evaluateRowPrice(row, now = Date.now()) {
       else validFrom = new Date(start).toISOString();
     }
   }
-  const value = { cents, updatedAt: row.scraped_at, validUntil, validFrom, timeZone, maxQuantity, multibuy };
+  const weightCents = weighted ? weightTotal(weight.weightRate,1000) : null;
+  const value = { cents:weighted ? weightCents : cents, updatedAt: row.scraped_at, validUntil, validFrom, timeZone, maxQuantity, multibuy,
+    ...(weighted ? {pricingBasis:'weight',weightRate:weight.weightRate,estimated:true} : {}) };
   reasons.push(...priceReasons(value, null, { now }));
   return {
     ...value, eligible: reasons.length === 0, reasonCodes: [...new Set(reasons)],
-    regularCents: sale && regular > cents ? regular : null,
+    regularCents: weighted ? (sale && weight.regularWeightRate && weightTotal(weight.regularWeightRate,1000)>weightCents ? weightTotal(weight.regularWeightRate,1000) : null) : sale && regular > cents ? regular : null,
     isOnSale: sale, pricingRulesVersion: PRICING_RULES_VERSION,
   };
 }
 
 // All totals use integer cents. Bundles are only made from the SAME package at ONE branch.
-export function packageTotal(price, quantity) {
+export function packageTotal(price, quantity, weightGrams) {
+  if (price?.pricingBasis === 'weight') {
+    if (quantity !== 1 || !Number.isSafeInteger(weightGrams) || weightGrams < 1 || weightGrams > 50*100_000 ||
+        price.multibuy != null || price.maxQuantity != null) return null;
+    return weightTotal(price.weightRate,weightGrams);
+  }
+  if (weightGrams !== undefined) return null;
   if (!price || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_PURCHASE_QUANTITY ||
       !Number.isSafeInteger(price.cents) || price.cents <= 0) return null;
   if (price.maxQuantity != null && (!Number.isSafeInteger(price.maxQuantity) || quantity > price.maxQuantity)) return null;
@@ -213,11 +232,13 @@ export function allocatePackageTotals(entries) {
     groups.set(key, group);
   }
   for (const group of groups.values()) {
-    const quantity = group.reduce((sum, entry) => sum + entry.quantity, 0);
-    const total = packageTotal(group[0].price, quantity);
+    const weighted = group[0].price.pricingBasis === 'weight';
+    const invalid = group.some(entry => weighted ? entry.quantity!==1 || !validWeight(entry.weightGrams) : entry.weightGrams!==undefined);
+    const quantity = group.reduce((sum, entry) => sum + (weighted ? entry.weightGrams : entry.quantity), 0);
+    const total = invalid ? null : packageTotal(group[0].price, weighted ? 1 : quantity, weighted ? quantity : undefined);
     if (total === null) { for (const entry of group) result.set(entry.key, null); continue; }
     const parts = group.map(entry => {
-      const scaled = BigInt(total) * BigInt(entry.quantity);
+      const scaled = BigInt(total) * BigInt(weighted ? entry.weightGrams : entry.quantity);
       return { entry, cents: Number(scaled / BigInt(quantity)), remainder: scaled % BigInt(quantity) };
     });
     let leftover = total - parts.reduce((sum, part) => sum + part.cents, 0);

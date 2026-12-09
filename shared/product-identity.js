@@ -20,14 +20,14 @@ export function normalizePackage(value) {
   const units = { millilitres:'ml', milliliters:'ml', millilitre:'ml', milliliter:'ml', litres:'l', liters:'l', litre:'l', liter:'l', kilograms:'kg', kilogram:'kg', grams:'g', gram:'g', milligrams:'mg', milligram:'mg' };
   size = size.replace(/\b(millilitres?|milliliters?|litres?|liters?|kilograms?|milligrams?|grams?)\b/g, word => units[word]);
   size = size.replace(/\s+(jar|bottle|carton|bag|tub)$/,'').replace(/\s/g,'');
-  let match = size.match(/^(?:(\d+)x)?(\d+(?:\.\d+)?)(mg|kg|g|ml|l)$/);
+  let match = size.match(/^(?:(\d+)x)?(\d+(?:\.\d+)?)(mg|kg|g|ml|lb|oz|l)$/);
   if (!match) {
-    const reversed = size.match(/^(\d+(?:\.\d+)?)(mg|kg|g|ml|l)x(\d+)$/);
+    const reversed = size.match(/^(\d+(?:\.\d+)?)(mg|kg|g|ml|lb|oz|l)x(\d+)$/);
     if (reversed) match = [reversed[0],reversed[3],reversed[1],reversed[2]];
   }
   if (match) {
     const count=Number(match[1]??1), amount=Number(match[2]), unit=match[3];
-    const base=amount*({mg:0.001,g:1,kg:1000,ml:1,l:1000}[unit]);
+    const base=amount*({mg:0.001,g:1,kg:1000,ml:1,l:1000,lb:453.59237,oz:28.349523125}[unit]);
     if (!Number.isSafeInteger(count)||count<1||!Number.isFinite(base)||base<=0) return null;
     return `${['ml','l'].includes(unit)?'volume':'mass'}:${count}:${Number(base.toPrecision(12))}`;
   }
@@ -165,6 +165,10 @@ export function productVariant(value) {
   if(fat)result.fat=String(Number(fat[1]));
   if(/\bnon organic\b/.test(name))result.organic='non_organic';
   else if(/\borganic\b/.test(name))result.organic='organic';
+  if (typeof value==='object'&&value.purchaseUnit==='weight') {
+    const size=name.match(/\b(extra large|jumbo|large|medium|small)\b/);
+    if(size)result.produceSize=size[1];
+  }
   return result;
 }
 export function variantConflicts(left,right) {

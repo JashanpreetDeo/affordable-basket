@@ -1,0 +1,15 @@
+{
+  "src/App.jsx": "906209271426a29315db636d5fbccaf71a265aeb1fe9904c09e5319e3ef6a8e5",
+  "src/SearchProgress.jsx": "b7155c2b3c52a189622304538e1a902d36edaa99e2cdfa88f4fd7b6d9784209c",
+  "src/search-progress-view.js": "151473f8ed2c465d9391e14faca3f02008b1f9415e828548fbae8832d74d1aca",
+  "src/search-progress.css": "2485312979900bc2c49c2db16f77969f8fa068337ba24589898a21a93d7c999a",
+  "server/apify-progress.js": "dd7b7c3b67800f75be638fbc161e560b9daf6aaeb6ef39b93ad2de1c9d053211",
+  "server/grocery-catalog.js": "390b25a244745712d094cb2418a1774656f56f9b8336a003477162166135ff4d",
+  "server/grocery-search.js": "c2729168c904bbf88a737f5cd8234209984df09e02110d41aa240d246c6345cb",
+  "SEARCH_PROGRESS_UPDATE.md": "56778a3eef89e74fbaea0d55d01c944f3846af0f3613ba80781311714383ca25",
+  "tests/progressive-search.test.js": "a7e8aa464c8d69d633fe75b65054f3b4402c5a104bbf2453afc70a680f693dcb",
+  "tests/progressive-search-ui-check.mjs": "dca17f07e8122a10949f0ad4bcff6c27993c5e5215728ede7e493ee98cfd50fb",
+  "tests/fixtures/apples-loblaws.json": "e95d803842fe5186b514b550a1c5640e4326ac3ad55a38f50572c37c36a92e5c",
+  "tests/fixtures/apples-saveon.json": "c7645c44dadc217a8abe042ecd625f3b485cfe27464e6c2bbab332b6d052d324",
+  "VALIDATION.txt": "370d0bc440ef29d623b0544a59c75fa9dd3f0def34ab1226f8f341d8c8e03409"
+}

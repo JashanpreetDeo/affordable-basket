@@ -5,6 +5,7 @@ import {adaptActorResults} from '../server/actor-results.js';
 import {normalizeGroceries} from '../server/grocery-catalog.js';
 import {compareCatalogBasket} from '../shared/compare.js';
 import {eligibleAlternatives,compareWithAlternatives,isSuggestedAlternative} from '../shared/basket-alternatives.js';
+import {classifyProduct} from '../shared/product-classification.js';
 const now=Date.parse('2026-12-05T21:00:00Z');
 const query='Dempster’s Ancient Grains Bread';
 const providers=await Promise.all(['loblaws','saveon'].map(async key=>({key,status:'SUCCEEDED',finished:true,startedAt:'2026-12-05T20:50:00Z',records:JSON.parse(await readFile(new URL(`./fixtures/bread-${key}.json`,import.meta.url)))})));
@@ -47,7 +48,8 @@ test('dietary, flavour, structure and type restrictions survive ranking',()=>{
 test('best bread suggestion ranks matching ancient-grain style before cheap unrelated bread',()=>{
  const candidates=eligibleAlternatives(items[0],target.storeId,catalog,{now});
  assert.ok(candidates.length);assert.match(candidates[0].product.name,/ancient/i);
- assert.ok(candidates.every(c=>/bread/i.test(c.product.name)));
+ // The category can establish bread even when its name is "Multigrain Miche Sliced".
+ assert.ok(candidates.every(c=>classifyProduct(c.product).type==='bread'));
  assert.ok(candidates.every(c=>c.plan.supplied>=c.plan.wanted));
  for(let i=1;i<candidates.length;i++)assert.ok(candidates[i-1].score>=candidates[i].score);
  const excluded=candidates[0].product.id;
@@ -97,7 +99,7 @@ test('organics and free range require explicit preference opt-in; diet cannot be
 });
 test('replacement totals use purchased cartons, not original basket quantity',()=>{
  const candidate=catalog.products.find(p=>p.storeId===target.storeId);
- const transformed={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'30 ea'}:p.id===candidate.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'12 ea'}:p)};
+ const transformed={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'30 ea',categoryPath:'Food > Eggs',categoryName:'Eggs'}:p.id===candidate.id?{...p,name:'Organic Free Range Large Brown Eggs',size:'12 ea',categoryPath:'Food > Eggs',categoryName:'Eggs'}:p)};
  const choice=eligibleAlternatives([{productId:original.id,quantity:1}][0],target.storeId,transformed,{now}).find(c=>c.product.id===candidate.id);
  assert.ok(choice);assert.equal(choice.line.quantity,3);
  const result=compareWithAlternatives([{productId:original.id,quantity:1}],transformed,{[`${target.storeId}:${original.id}`]:candidate.id},{now});
@@ -108,7 +110,7 @@ test('manual replacement counts update costs, shortfall and final quantity',asyn
  const {alternativeQuantityKey}=await import('../shared/basket-alternatives.js');
  const item={productId:original.id,quantity:1};
  const candidate=catalog.products.find(p=>p.storeId===target.storeId);
- const c={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Large Brown Eggs',size:'30 ea'}:p.id===candidate.id?{...p,name:'Large Brown Eggs',size:'12 ea'}:p)};
+ const c={...catalog,products:catalog.products.map(p=>p.id===original.id?{...p,name:'Large Brown Eggs',size:'30 ea',categoryPath:'Food > Eggs',categoryName:'Eggs'}:p.id===candidate.id?{...p,name:'Large Brown Eggs',size:'12 ea',categoryPath:'Food > Eggs',categoryName:'Eggs'}:p)};
  const key=alternativeQuantityKey(item,target.storeId,candidate.id);
  for(const count of [1,2,3,4]){
   const opts={now,quantityOverrides:{[key]:count}};

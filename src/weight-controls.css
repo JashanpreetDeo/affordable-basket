@@ -1,0 +1,12 @@
+.ab-weight-picker{margin:12px 0;color:#294f4c;font-size:.85rem}
+.ab-weight-picker label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ab-weight-input{display:inline-flex;gap:6px;align-items:center;border:1px solid #cde0d9;border-radius:9px;padding:3px;background:#fff}
+.ab-weight-input input{width:68px;padding:6px 2px;border:0;background:transparent;text-align:center;color:inherit;font:inherit;-moz-appearance:textfield}
+.ab-weight-input input::-webkit-inner-spin-button,.ab-weight-input input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.ab-weight-input button{width:30px;height:32px;min-width:30px;padding:0;border:0;border-radius:6px;background:#edf7f2;color:#09685a;font-size:18px;cursor:pointer}
+.ab-weight-input button:disabled{opacity:.45;cursor:default}
+.ab-weight-input:focus-within{outline:2px solid #208b76;outline-offset:2px}
+.ab-weight-picker small{display:block;margin-top:5px;color:#995322}
+.ab-weight-estimate{display:block;font-size:.78rem;color:#56766f;margin:5px 0}
+.basket-item>.ab-weight-picker{flex:0 0 auto;margin-left:auto}
+@media(max-width:600px){.basket-item>.ab-weight-picker{flex-basis:100%;margin:5px 0}.ab-weight-input input{width:55px}}

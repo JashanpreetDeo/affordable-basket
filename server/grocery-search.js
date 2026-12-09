@@ -64,6 +64,10 @@ export function createGrocerySearch({
       error: job.error,
       preview: job.preview,
       catalog: job.catalog,
+      readyRetailers: job.readyRetailers,
+      readyProductIds: job.readyProductIds,
+      storeStatuses: job.storeStatuses,
+      progressPaused: job.progressPaused,
     };
   }
 
@@ -145,6 +149,10 @@ export function createGrocerySearch({
           }
         ),
         catalog: null,
+        readyRetailers: [],
+        progressPaused: false,
+        readyProductIds: [],
+        storeStatuses: ['nofrills','superstore','saveonfoods'].map(retailer=>({retailer,status:'loading'})),
         lastCheckedAt: -Infinity,
       };
 
@@ -204,6 +212,23 @@ export function createGrocerySearch({
       }
 
       job.status = result.status;
+      job.progressPaused=Boolean(result.progressPaused);
+      const meta=result.records.find(row=>row?._type==='run_meta');
+      job.storeStatuses=['nofrills','superstore','saveonfoods'].map(retailer=>({retailer,
+        status:meta?.retailer_status?.[retailer]?.status??(result.finished?'failed':'loading')}));
+      const completed=job.storeStatuses.filter(store=>store.status==='success').map(store=>store.retailer);
+      const newlyCompleted=completed.some(retailer=>!job.readyRetailers.includes(retailer));
+
+      if (newlyCompleted || (result.finished&&result.succeeded)) {
+        // Only completed providers are normalized as confirmed. Running provider
+        // rows remain preview-only, even if their datasets already contain products.
+        const completedRecords=result.records.filter(row=>row?._type!=='comparison'||completed.includes(row.retailer));
+        job.catalog=await catalog.saveCompleted(completedRecords,[job.query],job.postalCode,{
+          searchState:{jobId:job.id,query:job.query,postalCode:job.postalCode,inProgress:!result.finished},
+        });
+        job.readyRetailers=completed;
+        job.readyProductIds=job.catalog.lastSearch?.productIds??[];
+      }
 
       if (!result.finished) {
         job.preview = normalizeGroceries(
@@ -228,33 +253,6 @@ export function createGrocerySearch({
 
         return snapshot(job);
       }
-
-      // Validate completed results before saving them.
-      try {
-        normalizeGroceries(
-          result.records,
-          clock(),
-          [job.query],
-          {
-            postalCode: job.postalCode,
-          }
-        );
-      } catch (error) {
-        job.finished = true;
-        job.preview = null;
-        job.error =
-          `${error.message} The new results were not saved.`;
-
-        return snapshot(job);
-      }
-
-      // Save only into the catalog for this search's postal code.
-      // A failed save can be retried by checking the same run.
-      job.catalog = await catalog.saveCompleted(
-        result.records,
-        [job.query],
-        job.postalCode
-      );
 
       job.preview = null;
       job.finished = true;

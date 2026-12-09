@@ -1,0 +1,9 @@
+Search progress update validation — 9 December 2026
+
+115 automated Node tests passed, including 10 progressive-search tests.
+Real React + manager + JSON-catalog integration passed: spinner/skeleton, early ready-store basket access, blocked running previews, edited weights, reload/resume, preserved basket, comparison delayed until completion, one search POST.
+Existing weighted-produce, pricing and automatic saved-basket refresh interface checks passed.
+Vite production build passed (existing bundle-size advisory).
+
+All provider/network responses were mocked. No paid Apify runs, live Supabase actions or changes to the user's PC were performed.
+This update has no database migration. Install after the weighted-produce update.

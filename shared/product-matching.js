@@ -1,4 +1,6 @@
 import { reviewedProductMatches } from './reviewed-product-matches.js';
+import { isWeightProduct } from './weight-pricing.js';
+import { produceComparisonKey } from './produce-identity.js';
 import {
   normalizeText, normalizeName, normalizeArea, normalizePackage, normalizeGtin,
   readReportedBarcode, readManufacturerBrand, validSource, normalizeBrand, variantConflicts, safeEvidenceUrl,
@@ -42,6 +44,10 @@ export function getProductMatch(product) {
     canonicalId: null, manufacturerBrand: null,
   };
   if (!retailer || !id || !area || !validSource(product.sourceUrl, retailer, id)) return separate;
+  if (isWeightProduct(product)) {
+    const key = produceComparisonKey(product);
+    return key ? {key,method:'reported-produce',canonicalId:null,manufacturerBrand:readManufacturerBrand(product)} : separate;
+  }
   const reviewed = byMember.get(`${retailer}:${id}`);
   if (byMember.has(`${retailer}:${id}`)) {
     if (!reviewed || !agreesWithReview(product, reviewed.entry, reviewed.member.names, false)) return separate;
@@ -112,6 +118,15 @@ export function enrichProductIdentity(product) {
 // Explain a candidate without ever converting name similarity into a confirmed match.
 export function explainIdentity(left,right) {
   if(left.id===right.id)return {matched:true,reasonCodes:[]};
+  if (isWeightProduct(left) || isWeightProduct(right)) {
+    const codes = [];
+    if (normalizeArea(left.postalCode)!==normalizeArea(right.postalCode)) codes.push('different_area');
+    if (isWeightProduct(left)!==isWeightProduct(right)) codes.push('purchase_unit_mismatch');
+    if (variantConflicts(left,right).length) codes.push('variant_conflict');
+    const same=getComparisonKey(left)===getComparisonKey(right);
+    if (!same) codes.push('produce_identity_unconfirmed');
+    return {matched:same&&codes.length===0,reasonCodes:codes};
+  }
   const codes=[];
   if(normalizeArea(left.postalCode)!==normalizeArea(right.postalCode))codes.push('different_area');
   if(variantConflicts(left,right).length)codes.push('variant_conflict');

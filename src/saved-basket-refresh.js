@@ -2,37 +2,38 @@ import {MAX_PRICE_AGE_MS, priceReasons} from '../shared/offer-eligibility.js';
 import {normalizeArea, normalizeName, normalizePackage, readManufacturerBrand} from '../shared/product-identity.js';
 import {getComparisonKey} from '../shared/product-matching.js';
 import {getActiveStores} from '../shared/catalog-view.js';
+import {isWeightProduct, MAX_WEIGHT_GRAMS, amountFitsProduct} from '../shared/weight-pricing.js';
 
 export function resolveSavedBasketItems(items, catalog) {
   const mapped = items.map(item => {
     if (catalog.products.some(p => p.id === item.productId)) return item;
     const original = item.snapshot;
-    const size = normalizePackage(original?.size);
+    const size = isWeightProduct(original)?'weight':normalizePackage(original?.size);
     if (!original?.retailer || !original.retailerProductId || !Number.isSafeInteger(original.storeId) || !size) return item;
     // Restore only the same retailer SKU, branch and package. Never substitute by name.
     const candidates = catalog.products.filter(p => p.retailer === original.retailer && p.retailerProductId === original.retailerProductId &&
-      p.storeId === original.storeId && normalizePackage(p.size) === size && normalizeArea(p.postalCode) === normalizeArea(catalog.postalCode));
+      p.storeId === original.storeId && (isWeightProduct(p)?'weight':normalizePackage(p.size)) === size && normalizeArea(p.postalCode) === normalizeArea(catalog.postalCode));
     return candidates.length === 1 ? {...item, productId:candidates[0].id} : item;
   });
   // A legacy ID can converge with an already-saved ID for the same SKU.
   // Combine quantities only within the basket's existing per-line limit.
   const totals = new Map();
-  for (const item of mapped) totals.set(item.productId,(totals.get(item.productId)??0)+item.quantity);
+  for (const item of mapped) totals.set(item.productId,(totals.get(item.productId)??0)+(item.weightGrams??item.quantity));
   const result = new Map();
   for (let index=0; index<mapped.length; index++) {
-    const item = totals.get(mapped[index].productId)>99 ? items[index] : mapped[index];
+    const item = totals.get(mapped[index].productId)>(mapped[index].weightGrams!==undefined?MAX_WEIGHT_GRAMS:99) ? items[index] : mapped[index];
     const previous = result.get(item.productId);
-    result.set(item.productId,previous?{...previous,quantity:previous.quantity+item.quantity}:item);
+    result.set(item.productId,previous?(item.weightGrams!==undefined&&previous.weightGrams!==undefined?{...previous,weightGrams:previous.weightGrams+item.weightGrams}:{...previous,quantity:previous.quantity+item.quantity}):item);
   }
   return [...result.values()];
 }
 export function savedItemNeedsPrices(item, catalog, now = Date.now()) {
   const product = catalog.products.find(p => p.id === item.productId);
-  if (!product) return true;
+  if (!product || !amountFitsProduct(item,product)) return true;
   const prices = catalog.prices.filter(p => p.productId === product.id && p.storeId === product.storeId)
     .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   const price = prices[0];
-  if (!price || priceReasons(price,product,{now,postalCode:catalog.postalCode,storeId:product.storeId,quantity:item.quantity}).length ||
+  if (!price || priceReasons(price,product,{now,postalCode:catalog.postalCode,storeId:product.storeId,quantity:item.quantity,weightGrams:item.weightGrams}).length ||
       now-Date.parse(price.updatedAt) >= MAX_PRICE_AGE_MS) return true;
   // Also renew known equivalent packages whose prices are older at other branches.
   const key = getComparisonKey(product);
@@ -45,7 +46,7 @@ function searchFor(product) {
   const name = product.name.normalize('NFKC').trim().replace(/\s+/g,' ');
   const brand = readManufacturerBrand(product);
   const prefix = brand && !normalizeName(name).includes(normalizeName(brand)) ? `${brand} ` : '';
-  const size = typeof product.size === 'string' ? product.size.trim() : '';
+  const size = !isWeightProduct(product)&&typeof product.size === 'string' ? product.size.trim() : '';
   for (const query of [`${prefix}${name}${size?` ${size}`:''}`, `${prefix}${name}`, name]) {
     if (query.length >= 2 && query.length <= 100 && !/[\u0000-\u001F\u007F]/.test(query)) return query;
   }

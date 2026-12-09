@@ -8,16 +8,23 @@ begin
  if jsonb_array_length(payload)>50 or octet_length(payload::text)>180000 then return false; end if;
  for entry in select value from jsonb_array_elements(payload) loop
   if jsonb_typeof(entry) is distinct from 'object' then return false; end if;
-  if exists(select 1 from jsonb_object_keys(entry) as x(key) where key not in ('productId','quantity','snapshot')) then return false; end if;
+  if exists(select 1 from jsonb_object_keys(entry) as x(key) where key not in ('productId','quantity','weightGrams','snapshot')) then return false; end if;
   if jsonb_typeof(entry->'productId') is distinct from 'number' or jsonb_typeof(entry->'quantity') is distinct from 'number' then return false; end if;
   if (entry->>'productId') !~ '^[0-9]+$' or (entry->>'quantity') !~ '^[0-9]+$' then return false; end if;
   if (entry->>'productId')::numeric not between 1 and 9007199254740991 or (entry->>'quantity')::numeric not between 1 and 99 then return false; end if;
+  if entry ? 'weightGrams' then
+   if jsonb_typeof(entry->'weightGrams') is distinct from 'number' or (entry->>'weightGrams') !~ '^[0-9]+$' then return false; end if;
+   if (entry->>'weightGrams')::numeric not between 1 and 100000 or (entry->>'quantity')::numeric<>1 then return false; end if;
+  end if;
   snap=entry->'snapshot';
   if snap is not null then
    if jsonb_typeof(snap) is distinct from 'object' then return false; end if;
    for k in select jsonb_object_keys(snap) loop
-    if k not in ('name','size','imageUrl','manufacturerBrand','brand','storeName','retailer','retailerProductId','storeId','sourceUrl') then return false; end if;
-    if k='storeId' then
+    if k not in ('name','size','imageUrl','manufacturerBrand','brand','storeName','retailer','retailerProductId','storeId','sourceUrl','purchaseUnit') then return false; end if;
+    if k='purchaseUnit' then
+     if jsonb_typeof(snap->k) is distinct from 'string' or snap->>k not in ('weight','package') then return false; end if;
+     if (snap->>k='weight') is distinct from (entry ? 'weightGrams') then return false; end if;
+    elsif k='storeId' then
      if jsonb_typeof(snap->k) is distinct from 'number' or (snap->>k) !~ '^[0-9]+$' then return false; end if;
      if (snap->>k)::numeric not between 1 and 9007199254740991 then return false; end if;
     else

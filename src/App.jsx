@@ -3,6 +3,10 @@ import { useAccountSession } from './account-session.js';
 import { CloudBasketControls } from './CloudBasketControls.jsx';
 import { AlternativesComparison } from './AlternativesComparison.jsx';
 import { priceReasons, allocatePackageTotals } from '../shared/offer-eligibility.js';
+import {isWeightProduct,validBasketAmount,amountFitsProduct,DEFAULT_WEIGHT_GRAMS,MAX_WEIGHT_GRAMS,formatWeight,quantityText} from '../shared/weight-pricing.js';
+import {WeightControl} from './WeightControl.jsx';
+import {SearchProgress,SearchSpinner,SearchSkeletons} from './SearchProgress.jsx';
+import {shoppingSearchView} from './search-progress-view.js';
 import './basket-comparison.css';
 import { getActiveStores } from '../shared/catalog-view.js';
 import { compareBasket } from '../shared/compare.js';
@@ -173,9 +177,7 @@ function restoredBasket(
         if (
           !item ||
           !Number.isSafeInteger(item.productId) ||
-          !Number.isSafeInteger(item.quantity) ||
-          item.quantity < 1 ||
-          item.quantity > 99 ||
+          !validBasketAmount(item) ||
           seen.has(item.productId)
         ) {
           return false;
@@ -228,11 +230,11 @@ export function selectedBasketSubtotal(items, catalog, now = Date.now()) {
   const entries = [];
   const lines = items.map((item,index) => {
     const product = products.get(item.productId);
-    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) return {productId:item.productId, subtotalCents:null};
+    if (!amountFitsProduct(item,product)) return {productId:item.productId, subtotalCents:null};
     const price = catalog.prices.filter(price => price.productId === item.productId &&
-      product && !priceReasons(price, product, {now, postalCode:catalog.postalCode, storeId:product.storeId, quantity:item.quantity}).length)
+      product && !priceReasons(price, product, {now, postalCode:catalog.postalCode, storeId:product.storeId, quantity:item.quantity,weightGrams:item.weightGrams}).length)
       .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
-    if (price) entries.push({key:index,price,quantity:item.quantity});
+    if (price) entries.push({key:index,price,quantity:item.quantity,...(item.weightGrams!==undefined?{weightGrams:item.weightGrams}:{})});
     return {productId:item.productId,subtotalCents:null};
   });
   const totals = allocatePackageTotals(entries);
@@ -244,7 +246,7 @@ export function selectedBasketSubtotal(items, catalog, now = Date.now()) {
       missing.push(products.get(lines[index].productId)?.name ?? 'Unavailable product');
     } else { total += subtotal; lines[index].subtotalCents = subtotal; }
   }
-  return {complete:missing.length===0,subtotalCents:missing.length?null:total,missing,lines};
+  return {complete:missing.length===0,subtotalCents:missing.length?null:total,missing,lines,estimated:items.some(item=>item.weightGrams!==undefined)};
 }
 
 export function basketItemCount(items) {
@@ -321,6 +323,8 @@ function BasketApp({ accountId }) {
   const itemCount = basketItemCount(items);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterText, setFilterText] = useState('');
+  const [weights,setWeights] = useState({});
+  const [invalidWeights,setInvalidWeights] = useState({});
   const [storeFilter, setStoreFilter] = useState('All');
   const [busy, setBusy] = useState(
     Boolean(initial.jobId)
@@ -395,6 +399,12 @@ function BasketApp({ accountId }) {
         setItems(restoredBasket(source, postalCode, accountId));
         setCatalog(data);
         setNow(Date.now());
+        if(data.searchState?.inProgress&&data.searchState.postalCode===postalCode&&
+          /^[a-f0-9-]{36}$/i.test(data.searchState.jobId??'')) {
+          rememberJob(data.searchState.jobId,postalCode);
+          setJobId(data.searchState.jobId);
+          setBusy(true);
+        }
       })
       .catch(error => {
         if (error.name !== 'AbortError') {
@@ -417,7 +427,7 @@ function BasketApp({ accountId }) {
       // The app still works without browser storage.
     }
   }, [items, ready, source, postalCode]);
-  // Early results never replace the saved catalog.
+  // Only independently completed store results can update the saved catalog early.
   const acceptJob = useCallback(data => {
     if (
       !data ||
@@ -455,9 +465,14 @@ function BasketApp({ accountId }) {
         'The completed search did not return a saved catalog.'
       );
     }
+    if(data.catalog) {
+      if(!validCatalog(data.catalog)||data.catalog.provisional||data.catalog.postalCode!==postalCode)throw new Error('The ready store results are invalid.');
+      setCatalog(data.catalog);
+    }
     setJob(data);
     setNow(Date.now());
     setProgressError('');
+    setPaused(Boolean(data.progressPaused));
     if (!data.finished) return;
     if (basketPricePending.current) {
       basketPricePending.current = false;
@@ -518,7 +533,7 @@ function BasketApp({ accountId }) {
         }
         acceptJob(data);
         failures = 0;
-        if (!data.finished) {
+        if (!data.finished&&!data.progressPaused) {
           timer = setTimeout(check, 4000);
         }
       } catch (error) {
@@ -765,10 +780,11 @@ function BasketApp({ accountId }) {
     live && busy && job && !job.finished
       ? job.preview
       : null;
+  const shoppingView=ready?shoppingSearchView(catalog,preview?job:null):null;
   const products = ready
-    ? preview?.products ?? catalog.products
+    ? shoppingView.products
     : [];
-  const stores = ready ? getActiveStores(preview ?? catalog) : [];
+  const stores = ready ? getActiveStores(shoppingView) : [];
   const selectedSearch = catalog?.lastSearch ?? null;
   const productMap = useMemo(
     () =>
@@ -792,13 +808,13 @@ function BasketApp({ accountId }) {
   const displayOffers = useMemo(() => {
     if (!preview) return offersByProduct;
     const map = new Map();
-    for (const price of preview.prices) {
+    for (const price of shoppingView.prices) {
       const offers = map.get(price.productId) ?? [];
       offers.push(price);
       map.set(price.productId, offers);
     }
     return map;
-  }, [preview, offersByProduct]);
+  }, [preview, shoppingView, offersByProduct]);
   function usableProduct(productId) {
     const offers = offersByProduct.get(productId) ?? [];
     if (!live) return offers.length > 0;
@@ -838,9 +854,21 @@ function BasketApp({ accountId }) {
   function add(productId) {
     if (
       !ready ||
-      busy ||
+      updatingBasketPrices ||
+      products.find(product=>product.id===productId)?.provisional ||
       !usableProduct(productId)
     ) {
+      return;
+    }
+    const product=productMap.get(productId);
+    if(isWeightProduct(product)) {
+      if(invalidWeights[productId])return;
+      const grams=weights[productId]??DEFAULT_WEIGHT_GRAMS;
+      setItems(current=>{
+        const existing=current.find(item=>item.productId===productId);
+        if(existing)return current.map(item=>item.productId===productId?{...item,quantity:1,weightGrams:Math.min(MAX_WEIGHT_GRAMS,(item.weightGrams??0)+grams)}:item);
+        return current.length>=50?current:[...current,{productId,quantity:1,weightGrams:grams}];
+      });
       return;
     }
     setItems(current => {
@@ -868,8 +896,12 @@ function BasketApp({ accountId }) {
       ];
     });
   }
+  function changeWeight(productId,grams) {
+    if(updatingBasketPrices)return;
+    setItems(current=>current.map(item=>item.productId===productId?{...item,quantity:1,weightGrams:grams}:item));
+  }
   function change(productId, delta) {
-    if (busy) return;
+    if (updatingBasketPrices) return;
     if (
       delta > 0 &&
       !usableProduct(productId)
@@ -899,7 +931,7 @@ function BasketApp({ accountId }) {
   // Compare equivalent packages using the saved catalog.
   // This calculation does not start an Apify run.
   const realComparison = useMemo(() => {
-    if (page !== 'compare' || !live || !ready || !items.length) {
+    if (page !== 'compare' || !live || !ready || !items.length || busy || jobId) {
       return null;
     }
     try {
@@ -926,6 +958,8 @@ function BasketApp({ accountId }) {
     catalog,
     now,
     postalCode,
+    busy,
+    jobId,
   ]);
   const storeResults = comparison?.stores
     ? [...comparison.stores].sort(
@@ -1057,7 +1091,7 @@ function BasketApp({ accountId }) {
                     searchTerm.trim().length < 2
                   }
                 >
-                  {busy ? 'Searching…' : 'Search'}
+                  {busy ? <><SearchSpinner/>Searching…</> : 'Search'}
                 </button>
               </form>
               {paused && (
@@ -1088,6 +1122,7 @@ function BasketApp({ accountId }) {
             </div>
           </div>
         </div>
+        <SearchProgress active={busy&&!paused} paused={paused} statuses={job?.storeStatuses??[]} readyRetailers={job?.readyRetailers??[]}/>
         {error && (
           <div className="error" role="alert">
             {error}
@@ -1177,7 +1212,7 @@ function BasketApp({ accountId }) {
                     store => store.id === offers[0]?.storeId
                   );
                   const usable =
-                    !preview && usableProduct(product.id);
+                    !product.provisional && usableProduct(product.id);
                   const atLimit =
                     items.length >= 50 &&
                     !items.some(
@@ -1217,7 +1252,7 @@ function BasketApp({ accountId }) {
                               Updated{' '}
                               {timestamp(product.fetchedAt)}
                             </small>
-                            {preview ? (
+                            {product.provisional ? (
                               <small>Preview</small>
                             ) : !usable ? (
                               <small>
@@ -1226,11 +1261,14 @@ function BasketApp({ accountId }) {
                             ) : null}
                           </div>
                         )}
+                        {isWeightProduct(product)&&<WeightControl grams={weights[product.id]??DEFAULT_WEIGHT_GRAMS} label={`Weight for ${product.name}`} disabled={updatingBasketPrices||!usable}
+                          onValidityChange={valid=>setInvalidWeights(current=>({...current,[product.id]:!valid}))}
+                          onChange={grams=>setWeights(current=>({...current,[product.id]:grams}))}/>}
                         <div className="product-bottom">
                           <div>
                             <span className="from">
                               {live
-                                ? preview
+                                ? product.provisional
                                   ? 'preview price'
                                   : usable
                                     ? 'price'
@@ -1241,7 +1279,7 @@ function BasketApp({ accountId }) {
                             {offers[0]?.multibuy && <small>{offers[0].multibuy.label}</small>}
                             <small>
                               {live
-                                ? 'per package shown'
+                                ? isWeightProduct(product)?'per kg · estimated':'per package shown'
                                 : `${money(
                                     min != null &&
                                     Number(product.units) > 0
@@ -1255,10 +1293,10 @@ function BasketApp({ accountId }) {
                           <button
                             className="add"
                             disabled={
-                              busy || !usable || atLimit
+                              updatingBasketPrices || !usable || atLimit || Boolean(invalidWeights[product.id])
                             }
                             onClick={() => add(product.id)}
-                            aria-label={`Add ${product.name} to basket`}
+                            aria-label={isWeightProduct(product)?`Add ${formatWeight(weights[product.id]??DEFAULT_WEIGHT_GRAMS)} of ${product.name} to basket`:`Add ${product.name} to basket`}
                           >
                             <Plus size={19} />
                           </button>
@@ -1268,7 +1306,7 @@ function BasketApp({ accountId }) {
                   );
                 })}
               </div>
-            ) : (
+            ) : busy&&!paused ? <SearchSkeletons/> : (
               <p className="empty">
                 {preview
                   ? products.length
@@ -1352,9 +1390,9 @@ function BasketApp({ accountId }) {
                             </small>
                           )}
                         </div>
-                        <div className="quantity">
+                        {item.weightGrams!==undefined?<WeightControl grams={item.weightGrams} label={`Weight for ${product?.name??'item'}`} disabled={updatingBasketPrices} onChange={grams=>changeWeight(item.productId,grams)}/>:<div className="quantity">
                           <button
-                            disabled={busy}
+                            disabled={updatingBasketPrices}
                             aria-label={`Remove one ${product?.name ?? 'item'}`}
                             onClick={() =>
                               change(item.productId, -1)
@@ -1365,7 +1403,7 @@ function BasketApp({ accountId }) {
                           <span>{item.quantity}</span>
                           <button
                             disabled={
-                              busy ||
+                              updatingBasketPrices ||
                               !usable ||
                               item.quantity >= 99
                             }
@@ -1376,8 +1414,8 @@ function BasketApp({ accountId }) {
                           >
                             <Plus size={13} />
                           </button>
-                        </div>
-                        <button className="ab-remove-item" type="button" disabled={busy}
+                        </div>}
+                        <button className="ab-remove-item" type="button" disabled={updatingBasketPrices}
                           aria-label={`Remove ${product?.name ?? 'item'} from basket`}
                           onClick={() => setItems(current => current.filter(entry => entry.productId !== item.productId))}>
                           <X size={18} aria-hidden="true" />
@@ -1388,7 +1426,7 @@ function BasketApp({ accountId }) {
                 </div>
                 <button
                   className="clear"
-                  disabled={busy}
+                  disabled={updatingBasketPrices}
                   onClick={() => setItems([])}
                 >
                   <RotateCcw size={15} />
@@ -1407,9 +1445,10 @@ function BasketApp({ accountId }) {
               </p>
             )}
             <div className="ab-basket-subtotal" aria-live="polite" aria-atomic="true">
-              <div><h2>Subtotal</h2><p>For the products and quantities you selected.</p></div>
+              <div><h2>{basketSubtotal.estimated?'Estimated subtotal':'Subtotal'}</h2><p>For the products and quantities you selected.</p></div>
               <strong>{basketSubtotal.complete ? money(basketSubtotal.subtotalCents) : 'Unavailable'}</strong>
             </div>
+            {basketSubtotal.estimated&&<p className="ab-weight-estimate">Loose items are estimated from your chosen weight. The final price depends on the weight at checkout.</p>}
             {!basketSubtotal.complete && <p className="ab-subtotal-warning" role="status">Some selected prices need updating. Update or remove those items to see a complete subtotal.</p>}
             <a href="#/compare" className="compare-link ab-basket-compare-link">Compare prices <ArrowRight size={18} aria-hidden="true" /></a>
             <p className="saved-note">
@@ -1439,8 +1478,9 @@ function BasketApp({ accountId }) {
             </div>
           </div>
           {updatingBasketPrices && <p role="status">Updating your saved basket prices…</p>}
-          {live && !updatingBasketPrices && realComparison?.error && <p role="alert">{realComparison.error}</p>}
-          {live && !updatingBasketPrices && items.length > 0 && realComparison?.result && <AlternativesComparison items={items} catalog={{...catalog, stores: getActiveStores(catalog)}} now={now} postalCode={postalCode} />}
+          {busy&&items.length>0&&!updatingBasketPrices&&<div className="ab-search-comparison-wait" role="status">{!paused&&<SearchSpinner/>}<div><strong>{paused?'Search paused':'Checking the remaining stores…'}</strong><p>You can keep editing your basket. We’ll compare prices when the search finishes.</p></div></div>}
+          {live && !busy && !updatingBasketPrices && realComparison?.error && <p role="alert">{realComparison.error}</p>}
+          {live && !busy && !updatingBasketPrices && items.length > 0 && realComparison?.result && <AlternativesComparison items={items} catalog={{...catalog, stores: getActiveStores(catalog)}} now={now} postalCode={postalCode} />}
           {!items.length && (
             <div className="result-empty ab-empty-comparison">
               <ShoppingBasket size={36} aria-hidden="true" />
@@ -1479,7 +1519,7 @@ export function BasketComparison({ comparison, busy }) {
     return <details className="ab-item-details">
       <summary>View items ({store.lines.length})</summary>
       <ul>{store.lines.map(line => <li key={line.productId}>
-        <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small>{line.reasonText && <small className="ab-match-reason">{line.reasonText}</small>}</span>
+        <span><strong>{line.name}</strong><small>{line.size} · {quantityText(line)}</small>{line.reasonText && <small className="ab-match-reason">{line.reasonText}</small>}</span>
         <b>{line.cents === null ? 'No confirmed price' : money(line.subtotalCents)}</b>
       </li>)}</ul>
     </details>;
@@ -1526,7 +1566,7 @@ export function BasketComparison({ comparison, busy }) {
       </div><strong>{money(result.split.totalCents)}</strong></div>
       <details className="ab-item-details"><summary>See where to buy each item</summary>
         <ul>{result.split.lines.map(line => <li key={line.productId}>
-          <span><strong>{line.name}</strong><small>{line.size} · Quantity {line.quantity}</small><small>{line.storeName}</small>
+          <span><strong>{line.name}</strong><small>{line.size} · {quantityText(line)}</small><small>{line.storeName}</small>
             {line.tiedStoreIds.length > 1 && <small>Also the same lowest price at another branch.</small>}</span>
           <b>{money(line.subtotalCents)}</b></li>)}</ul>
       </details></div>}

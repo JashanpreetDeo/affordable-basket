@@ -16,3 +16,17 @@ test('RLS blocks other accounts and anonymous access; RPC binds identity even du
  await db.exec('reset role;set role anon;');await assert.rejects(db.query('select * from public.basket_cloud_lists'),e=>e.code==='42501');await assert.rejects(save(db,A),e=>e.code==='42501');
  }finally{await db.close();}
 });
+test('weight migration keeps old baskets and round-trips validated gram targets without storing prices',async()=>{
+ const db=await setup();try{
+  await asUser(db,A);await save(db,A);
+  const weighted=[{productId:777,quantity:1,weightGrams:1500,snapshot:{name:'Loose carrots',size:'Sold by weight',purchaseUnit:'weight'}}];
+  await save(db,A,'V3S0C3',JSON.stringify(weighted),1);
+  assert.deepEqual((await db.query('select items from public.basket_cloud_lists')).rows[0].items,weighted);
+  for(const change of [{weightGrams:0},{weightGrams:100001},{weightGrams:1.5},{weightGrams:'1000'},{quantity:2},
+   {snapshot:{purchaseUnit:'package'}},{snapshot:{purchaseUnit:'weight',cents:123}},{snapshot:{purchaseUnit:'each'}}]) {
+   await assert.rejects(save(db,A,'V3S0C3',JSON.stringify([{...weighted[0],...change}]),2),error=>error.code==='23514');
+  }
+  await save(db,A,'V3S0C3',items,2);
+  assert.deepEqual((await db.query('select items from public.basket_cloud_lists')).rows[0].items,JSON.parse(items));
+ }finally{await db.close();}
+});

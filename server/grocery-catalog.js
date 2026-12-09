@@ -1,4 +1,6 @@
-import { evaluateRowPrice, priceReasons } from '../shared/offer-eligibility.js';
+import { evaluateRowPrice, priceReasons, PRICING_RULES_VERSION } from '../shared/offer-eligibility.js';
+import { isWeightRow } from '../shared/weight-pricing.js';
+import { isFreshProduce, readProducePlu } from '../shared/produce-identity.js';
 import { getActiveStores } from '../shared/catalog-view.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -129,7 +131,7 @@ function emptyCatalog(postalCode = DEFAULT_POSTAL_CODE) {
     observations: [],
     searchCoverage: [],
     diagnosticVersion: 1,
-    pricingRulesVersion: 2,
+    pricingRulesVersion: PRICING_RULES_VERSION,
     postalCode,
     provisional: false,
     stale: true,
@@ -190,14 +192,37 @@ function readPackagePrice(row, now) {
   return result.eligible?result:null;
 }
 function observedProduct(row, store, postalCode, partial, source) {
-  const size=typeof row.package_size==='string'?row.package_size.trim():'';
+  const purchase=purchaseDetails(row);
+  const size=purchase.size;
   const productId=String(row.product_id??'').trim();
-  const id=stableId(`${store.retailer}:${store.storeId}:${productId}:${size.toLowerCase()}`);
+  const id=stableId(`${store.retailer}:${store.storeId}:${productId}:${purchase.identitySize.toLowerCase()}`);
   return {id,name:typeof row.matched_product==='string'?row.matched_product.trim():'',
-    brand:store.chainName,reportedManufacturerBrand:readManufacturerBrand(row),...readReportedBarcode(row),
+    brand:store.chainName,reportedManufacturerBrand:readManufacturerBrand(row),...rowBarcode(row),...purchase,
     retailer:store.retailer,retailerProductId:productId,retailerStoreId:store.storeId,storeId:store.id,
     storeName:store.name,postalCode,size,sourceUrl:source?.href??row.source_url??'',
     fetchedAt:row.scraped_at,searchTerm:row.query,searchTerms:[row.query],imageUrl:row.image_url??null,provisional:partial};
+}
+function rowBarcode(row) {
+  return isWeightRow(row)&&isFreshProduce(row) ? {reportedBarcode:null,barcodeStatus:'not_applicable'} : readReportedBarcode(row);
+}
+function purchaseDetails(row) {
+  const weighted=isWeightRow(row);
+  let size=typeof row.package_size==='string'?row.package_size.trim():'';
+  if (!weighted&&!size) {
+    const parsed=row.parsed_package_size??row.normalized_package_size;
+    if (parsed&&typeof parsed.size==='number'&&Number.isFinite(parsed.size)&&parsed.size>0&&
+      /^(g|kg|ml|l|lb|oz|ea|ct)$/i.test(parsed.unit??'')&&(parsed.count==null||parsed.count===1)) size=`${parsed.size} ${parsed.unit}`;
+    // Recover only an explicit, single fixed package from the name; never infer weight from price.
+    if (!size&&!/\d\s*[x×]\s*\d/i.test(row.matched_product??'')) {
+      const matches=[...String(row.matched_product??'').matchAll(/\b(\d+(?:\.\d+)?)\s*(kg|g|lbs?|oz|ml|l)(?:\s+(?:bag|box|pack)\b|\s*$)/gi)];
+      if(matches.length===1&&Number(matches[0][1])>0)size=`${Number(matches[0][1])} ${matches[0][2].toLowerCase().replace('lbs','lb')}`;
+    }
+  }
+  return {size:weighted?'Sold by weight':size,identitySize:weighted?'by_weight':size,
+    purchaseUnit:weighted?'weight':'package',sellingType:row.selling_type,
+    categoryPath:typeof row.category_path==='string'?row.category_path:row.category??'',
+    categoryName:row.category_name??null,produceCategory:row.category_name??String(row.category??'').split('/').at(-1),
+    ...readProducePlu(row)};
 }
 function branchRecord(row,store){
   return {id:store.id,name:store.name,chainName:store.chainName,retailer:store.retailer,retailerStoreId:store.storeId,color:store.color,
@@ -317,7 +342,7 @@ export function normalizeGroceries(
     const evaluation=evaluateRowPrice(row,now);
     const identityReasons=[];
     if(typeof row.product_id!=='string'||!observed.retailerProductId||!observed.name)identityReasons.push('product_invalid');
-    if(typeof row.package_size!=='string'||!row.package_size.trim())identityReasons.push('package_unknown');
+    if(!observed.size)identityReasons.push('package_unknown');
     if(row.currency!=='CAD')identityReasons.push('currency_unsupported');
     if(source?.protocol!=='https:'||!store.allowedHosts.includes(source?.hostname)||source?.username||source?.password)identityReasons.push('source_invalid');
     catalog.observations.push({...observed,observedAt:row.scraped_at,recordedAt:row.observationRecordedAt??row.scraped_at,
@@ -333,7 +358,7 @@ export function normalizeGroceries(
     const validProduct =
       typeof row.product_id === 'string' && row.product_id.trim().length > 0 &&
       typeof row.matched_product === 'string' && row.matched_product.trim().length > 0 &&
-      typeof row.package_size === 'string' && row.package_size.trim().length > 0 &&
+      observed.size.length > 0 &&
       source?.protocol === 'https:' && store.allowedHosts.includes(source.hostname) &&
       !source.username && !source.password;
     if (!validProduct) {
@@ -355,10 +380,11 @@ export function normalizeGroceries(
       city: typeof row.location_city === 'string' ? row.location_city.trim() : null,
       distanceKm: typeof row.distance_km === 'number' && Number.isFinite(row.distance_km) && row.distance_km >= 0 ? row.distance_km : null,
     });
-    const size = row.package_size.trim();
+    const purchase = purchaseDetails(row);
+    const size = purchase.size;
     const identity =
       `${store.retailer}:${store.storeId}:` +
-      `${row.product_id.trim()}:${size.toLowerCase()}`;
+      `${row.product_id.trim()}:${purchase.identitySize.toLowerCase()}`;
     const id = parseInt(
       createHash('sha256')
         .update(identity)
@@ -403,16 +429,16 @@ export function normalizeGroceries(
       name: row.matched_product.trim(),
       brand: store.chainName, // Existing display field: retailer, not manufacturer.
       reportedManufacturerBrand: readManufacturerBrand(row),
-      ...readReportedBarcode(row),
+      ...rowBarcode(row),
       retailer: store.retailer,
       retailerProductId: row.product_id.trim(),
       retailerStoreId: store.storeId,
       postalCode,
       storeId: store.id,
       storeName: store.name,
-      category: 'Groceries',
-      size,
-      unit: 'package',
+      category: isFreshProduce(row)?'Produce':'Groceries',
+      ...purchase,
+      unit: isWeightRow(row)?'kg':'package',
       units: 1,
       icon: '🛒',
       imageUrl,
@@ -435,6 +461,7 @@ export function normalizeGroceries(
       postalCode,
       storeId: store.id,
       cents,
+      ...(packagePrice.pricingBasis==='weight'?{pricingBasis:'weight',weightRate:packagePrice.weightRate,estimated:true}:{}),
       regularCents: packagePrice.regularCents,
       multibuy: packagePrice.multibuy,
       maxQuantity: packagePrice.maxQuantity,
@@ -767,7 +794,8 @@ export function createGroceryCatalog({
   async function saveCompleted(
     records,
     queries,
-    requestedPostalCode = DEFAULT_POSTAL_CODE
+    requestedPostalCode = DEFAULT_POSTAL_CODE,
+    {searchState=null} = {}
   ) {
     const postalCode = normalizePostalCode(
       requestedPostalCode
@@ -790,6 +818,7 @@ export function createGroceryCatalog({
         incoming,
         clock()
       );
+      if(searchState)catalog.searchState={...searchState};
       await writeCatalog(catalog);
       return catalog;
     })();

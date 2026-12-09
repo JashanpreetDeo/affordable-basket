@@ -103,8 +103,8 @@ test('membership multibuy and quantity conditions preserved as excluded observat
   assert.ok(line(c).reasonCodes.includes(expected));assert.equal(line(c).cents,null);
  }
 });
-test('sale field conflicts, unknown promotions, variable weights and missing price explained',()=>{
- for(const [expected,fields] of [['price_conflicting',{is_on_sale:true,sale_price:4.99,price:5.99}],['promotion_unconfirmed',{promotions:[{name:'Unverified deal'}]}],['variable_weight',{selling_type:'by_weight'}],['price_invalid',{price:null}]]){
+test('sale field conflicts, unknown promotions and missing price explained',()=>{
+ for(const [expected,fields] of [['price_conflicting',{is_on_sale:true,sale_price:4.99,price:5.99}],['promotion_unconfirmed',{promotions:[{name:'Unverified deal'}]}],['price_invalid',{price:null}]]){
   assert.ok(line(make(changeSave(row=>({...row,...fields})))).reasonCodes.includes(expected));
  }
 });
