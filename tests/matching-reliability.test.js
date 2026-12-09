@@ -97,7 +97,7 @@ test('unconditional sale accepted; missing regular price never invented',()=>{
  assert.equal(c.prices.find(p=>p.productId===l.matchedProductId).regularCents,null);
 });
 test('membership multibuy and quantity conditions preserved as excluded observations',()=>{
- for(const [expected,fields] of [['membership_offer',{has_loyalty_discount:true}],['multibuy_offer',{multi_buy_deal:'2 for $8'}],['quantity_condition',{deal_type:'LIMIT',purchase_limit:'Limit 4, after limit $6.79'}]]){
+ for(const [expected,fields] of [['membership_offer',{has_loyalty_discount:true}],['multibuy_offer',{multi_buy_deal:'Mix and match 2 for $8'}],['quantity_condition',{deal_type:'LIMIT',purchase_limit:'Limit 4, after limit $6.79'}]]){
   const c=make(changeSave(row=>({...row,...fields})));
   assert.ok(c.observations.some(p=>p.priceEligibility.reasonCodes.includes(expected)));
   assert.ok(line(c).reasonCodes.includes(expected));assert.equal(line(c).cents,null);

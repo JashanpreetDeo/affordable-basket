@@ -1,0 +1,16 @@
+.ab-account-trigger { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; color:#14564b; cursor:pointer; font:inherit; font-weight:600; padding:8px; white-space:nowrap; }
+.ab-account-dialog { width:min(440px,calc(100vw - 32px)); max-height:90dvh; overflow-y:auto; border:1px solid #d7e7df; border-radius:18px; padding:28px; color:#183d36; background:white; box-shadow:0 24px 80px #143c3533; }
+.ab-account-dialog::backdrop { background:#123c3566; }
+.ab-account-heading { display:flex; justify-content:space-between; align-items:center; gap:20px; margin-bottom:20px; }
+.ab-account-heading h2 { margin:0; font-size:1.5rem; }
+.ab-account-heading button { background:transparent; border:0; color:inherit; cursor:pointer; padding:8px; }
+.ab-account-dialog label { display:block; font-weight:600; margin:14px 0; }
+.ab-account-dialog input { box-sizing:border-box; display:block; width:100%; margin-top:7px; padding:12px; border:1px solid #b5cec4; border-radius:9px; font:inherit; }
+.ab-account-dialog .ab-account-primary { width:100%; margin-top:16px; padding:13px; background:#0d6b59; color:white; border:0; border-radius:9px; font:inherit; font-weight:700; cursor:pointer; }
+.ab-account-links { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:18px; }
+.ab-account-links button { background:none; border:0; color:#096651; text-decoration:underline; cursor:pointer; font:inherit; padding:4px 0; }
+.ab-account-error { padding:12px; border-radius:8px; background:#fff0ed; color:#8f3024; }
+.ab-account-message { padding:12px; border-radius:8px; background:#eaf6ef; color:#15543b; }
+.ab-account-dialog button:disabled,.ab-account-trigger:disabled { opacity:.6; cursor:wait; }
+.ab-account-dialog :focus-visible,.ab-account-trigger:focus-visible { outline:3px solid #b2862e; outline-offset:3px; }
+@media(max-width:600px) { .ab-account-trigger span { display:none; } .ab-account-dialog { padding:20px; } }

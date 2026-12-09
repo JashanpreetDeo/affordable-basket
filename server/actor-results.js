@@ -19,7 +19,7 @@ export function adaptActorResults(providers, query) {
     if(provider.finished&&!successful){warnings.push(`${provider.key}: ${provider.status}. Its prices were not saved.`);continue;}
     for(const row of rows){
       const sale=row.is_on_sale===true;
-      records.push({...row,_type:'comparison',pricingModel:'retailer-current-price-v1',
+      records.push({...row,_type:'comparison',pricingModel:'retailer-current-price-v1',pricingProvider:provider.key,
         retailer:row.banner,store_id:row.location_id??row.location,store:row.location_name??'',
         matched_product:row.name,query:row.search_term??query,source_url:row.product_url,
         currency:row.currency??'CAD',

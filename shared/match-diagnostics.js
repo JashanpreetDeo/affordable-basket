@@ -60,7 +60,7 @@ export function diagnoseMissing(selected, store, {products=[],prices=[],observat
     if(selected.id!==product.id&&barcode&&conflictedBarcodes.has(barcode))reasons.push('variant_conflict');
     if(identity.matched){
       if(product.priceEligibility)reasons.push(...product.priceEligibility.reasonCodes,
-        ...priceReasons({cents:product.priceEligibility.cents,updatedAt:product.observedAt,validUntil:product.priceEligibility.validUntil},product,{now,postalCode:selected.postalCode,storeId:store.id,quantity}));
+        ...priceReasons({cents:product.priceEligibility.cents,updatedAt:product.observedAt,validUntil:product.priceEligibility.validUntil,validFrom:product.priceEligibility.validFrom,timeZone:product.priceEligibility.timeZone,maxQuantity:product.priceEligibility.maxQuantity,multibuy:product.priceEligibility.multibuy},product,{now,postalCode:selected.postalCode,storeId:store.id,quantity}));
       else {
         const offers=prices.filter(p=>p.productId===product.id&&p.storeId===store.id).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
         reasons.push(...priceReasons(offers[0],product,{now,postalCode:selected.postalCode,storeId:store.id,quantity}));

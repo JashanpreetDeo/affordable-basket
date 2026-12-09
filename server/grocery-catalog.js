@@ -129,6 +129,7 @@ function emptyCatalog(postalCode = DEFAULT_POSTAL_CODE) {
     observations: [],
     searchCoverage: [],
     diagnosticVersion: 1,
+    pricingRulesVersion: 2,
     postalCode,
     provisional: false,
     stale: true,
@@ -325,35 +326,22 @@ export function normalizeGroceries(
       identityReasons});
     // A returned branch remains visible even when every offer is conditional.
     if(!identityReasons.includes('source_invalid'))selectedStores.set(store.id,branchRecord(row,store));
-    const packagePrice = readPackagePrice(row,now);
-    const cents = packagePrice?.cents ?? NaN;
-    const valid =
-      typeof row.product_id === 'string' &&
-      row.product_id.trim().length > 0 &&
-      typeof row.matched_product === 'string' &&
-      row.matched_product.trim().length > 0 &&
-      typeof row.package_size === 'string' &&
-      row.package_size.trim().length > 0 &&
-      row.currency === 'CAD' &&
-      row.selling_type === 'by_unit' &&
-      row.availability === 'in_stock' &&
-      packagePrice !== null &&
-      typeof row.price === 'number' &&
-      Number.isFinite(row.price) &&
-      row.price > 0 &&
-      Number.isSafeInteger(cents) &&
-      cents > 0 &&
-      Math.abs(row.price * 100 - cents) < 0.000001 &&
-      !priceIsStale({ cents, updatedAt: row.scraped_at }, now) &&
-      source?.protocol === 'https:' &&
-      store.allowedHosts.includes(source.hostname) &&
-      !source.username &&
-      !source.password;
-    if (!valid) {
+    const packagePrice = evaluation.eligible && identityReasons.length === 0 ? evaluation : null;
+    const cents = packagePrice?.cents ?? null;
+    // Keep valid product identities even when a price/promotion cannot be used.
+    // Invalid or off-domain sources are still excluded completely.
+    const validProduct =
+      typeof row.product_id === 'string' && row.product_id.trim().length > 0 &&
+      typeof row.matched_product === 'string' && row.matched_product.trim().length > 0 &&
+      typeof row.package_size === 'string' && row.package_size.trim().length > 0 &&
+      source?.protocol === 'https:' && store.allowedHosts.includes(source.hostname) &&
+      !source.username && !source.password;
+    if (!validProduct) {
       catalog.excludedCount++;
       continue;
     }
-    foundQueries.get(store.retailer).add(rowQueryKey);
+    if (packagePrice) foundQueries.get(store.retailer).add(rowQueryKey);
+    else catalog.excludedCount++;
     selectedStores.set(store.id, {
       id: store.id,
       name: store.name,
@@ -387,7 +375,7 @@ export function normalizeGroceries(
     ];
     const previousPrice = prices.get(id);
     if (
-      previousPrice &&
+      previousPrice && packagePrice &&
       Date.parse(previousPrice.updatedAt) >=
         Date.parse(row.scraped_at)
     ) {
@@ -433,13 +421,26 @@ export function normalizeGroceries(
       searchTerm: cleanQuery(row.query),
       searchTerms,
       provisional: partial,
+      priceConfirmed: packagePrice !== null,
+      observedAt: row.scraped_at,
+      recordedAt: row.observationRecordedAt ?? row.scraped_at,
+      priceEligibility: {...evaluation, eligible:packagePrice !== null, reasonCodes:[...evaluation.reasonCodes,...identityReasons]},
     });
+    if (!packagePrice) {
+      prices.delete(id);
+      continue;
+    }
     prices.set(id, {
       productId: id,
       postalCode,
       storeId: store.id,
       cents,
       regularCents: packagePrice.regularCents,
+      multibuy: packagePrice.multibuy,
+      maxQuantity: packagePrice.maxQuantity,
+      validFrom: packagePrice.validFrom,
+      timeZone: packagePrice.timeZone,
+      pricingRulesVersion: packagePrice.pricingRulesVersion,
       validUntil: packagePrice.validUntil,
       isOnSale: packagePrice.isOnSale,
       source: source.href,
@@ -452,9 +453,8 @@ export function normalizeGroceries(
   catalog.products = [...products.values()];
   catalog.prices = [...prices.values()];
   catalog.storeStatuses = catalog.storeStatuses.map(store => {
-    const usablePriceCount = catalog.products.filter(
-      product => product.retailer === store.retailer
-    ).length;
+    const branchIds = new Set(catalog.stores.filter(branch => branch.retailer === store.retailer).map(branch => branch.id));
+    const usablePriceCount = catalog.prices.filter(price => branchIds.has(price.storeId)).length;
     return {
       ...store,
       status: partial

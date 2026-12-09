@@ -23,6 +23,7 @@ export function ReplacementChoices({line,item,store,catalog,options,chosen,onCho
           <p>{product.brand} · {product.size}</p>
           {differences?.map(d=><small className="ab-preference-difference" key={d}>{d}</small>)}
           <strong className="ab-card-price">{money(offer.cents)} <small>each</small></strong>
+          {offer.promotionLabel && <small>{offer.promotionLabel}</small>}
           <div className="ab-alt-quantity" role="group" aria-label={`Package quantity for ${product.name}`}>
             {chosen===product.id&&<>
               <button type="button" aria-label={`Remove one package of ${product.name}`} onClick={()=>onQuantity(product.id,plan.packages-1)}>−</button>

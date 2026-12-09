@@ -1,9 +1,14 @@
+import {createRefreshLedger, refreshLoadedBasketPrices} from './saved-basket-refresh.js';
+import { useAccountSession } from './account-session.js';
+import { CloudBasketControls } from './CloudBasketControls.jsx';
 import { AlternativesComparison } from './AlternativesComparison.jsx';
-import { priceReasons } from '../shared/offer-eligibility.js';
+import { priceReasons, allocatePackageTotals } from '../shared/offer-eligibility.js';
 import './basket-comparison.css';
 import { getActiveStores } from '../shared/catalog-view.js';
 import { compareBasket } from '../shared/compare.js';
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -139,24 +144,27 @@ function timestamp(value) {
     ? 'Date unavailable'
     : date.toLocaleString();
 }
-function basketKey(
+export function basketKey(
   source,
-  postalCode = DEFAULT_POSTAL_CODE
+  postalCode = DEFAULT_POSTAL_CODE,
+  accountId = null
 ) {
   if (source !== 'apify') return 'affordableBasketItems';
   const code = cleanPostalCode(postalCode);
-  return code === DEFAULT_POSTAL_CODE
+  const base = code === DEFAULT_POSTAL_CODE
     ? 'affordableBasketApifyItems'
     : `affordableBasketApifyItems:${code.replace(' ', '')}`;
+  return accountId ? `${base}:account:${accountId}` : base;
 }
 function restoredBasket(
   source,
-  postalCode = DEFAULT_POSTAL_CODE
+  postalCode = DEFAULT_POSTAL_CODE,
+  accountId = null
 ) {
   const fallback = source === 'apify' ? [] : defaultItems;
   try {
     const value = JSON.parse(
-      localStorage.getItem(basketKey(source, postalCode))
+      localStorage.getItem(basketKey(source, postalCode, accountId))
     );
     if (!Array.isArray(value)) return fallback;
     const seen = new Set();
@@ -215,29 +223,28 @@ export function ProductImage({
   );
 }
 export function selectedBasketSubtotal(items, catalog, now = Date.now()) {
-  if (!catalog) return { complete: false, subtotalCents: null, missing: [], lines: [] };
+  if (!catalog) return { complete:false, subtotalCents:null, missing:[], lines:[] };
   const products = new Map(catalog.products.map(product => [product.id, product]));
-  const missing = [];
-  const lines = [];
-  let total = 0;
-  for (const item of items) {
+  const entries = [];
+  const lines = items.map((item,index) => {
     const product = products.get(item.productId);
-    const candidates = catalog.prices.filter(price => price.productId === item.productId &&
-      price.storeId === product?.storeId && !price.provisional && !product?.provisional &&
-      freshPrice(price, now) && price.postalCode === catalog.postalCode && product?.postalCode === catalog.postalCode)
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-    const price = candidates[0];
-    const subtotal = price && Number.isSafeInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99
-      ? price.cents * item.quantity : null;
-    if (subtotal === null || !Number.isSafeInteger(subtotal) || !Number.isSafeInteger(total + subtotal)) {
-      missing.push(product?.name ?? 'Unavailable product');
-      lines.push({ productId: item.productId, subtotalCents: null });
-      continue;
-    }
-    total += subtotal;
-    lines.push({ productId: item.productId, subtotalCents: subtotal });
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 99) return {productId:item.productId, subtotalCents:null};
+    const price = catalog.prices.filter(price => price.productId === item.productId &&
+      product && !priceReasons(price, product, {now, postalCode:catalog.postalCode, storeId:product.storeId, quantity:item.quantity}).length)
+      .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+    if (price) entries.push({key:index,price,quantity:item.quantity});
+    return {productId:item.productId,subtotalCents:null};
+  });
+  const totals = allocatePackageTotals(entries);
+  const missing = [];
+  let total = 0;
+  for (let index=0; index<lines.length; index++) {
+    const subtotal = totals.get(index) ?? null;
+    if (subtotal === null || !Number.isSafeInteger(total + subtotal)) {
+      missing.push(products.get(lines[index].productId)?.name ?? 'Unavailable product');
+    } else { total += subtotal; lines[index].subtotalCents = subtotal; }
   }
-  return { complete: missing.length === 0, subtotalCents: missing.length ? null : total, missing, lines };
+  return {complete:missing.length===0,subtotalCents:missing.length?null:total,missing,lines};
 }
 
 export function basketItemCount(items) {
@@ -250,7 +257,14 @@ export function pageFromHash(hash) {
   return 'shop';
 }
 
+const AccountMenu = lazy(() => import('./AccountMenu.jsx').then(module => ({ default: module.AccountMenu })));
+
 export function App() {
+  const session = useAccountSession();
+  if (session.loading) return <p role="status" className="container">Loading your shopping list…</p>;
+  return <BasketApp key={session.userId ?? 'guest'} accountId={session.userId} />;
+}
+function BasketApp({ accountId }) {
   const [page, setPage] = useState(() => pageFromHash(
     typeof window === 'undefined' ? '' : window.location.hash
   ));
@@ -321,6 +335,11 @@ export function App() {
   const [comparison, setComparison] = useState(null);
   const [now, setNow] = useState(Date.now());
   const requestLock = useRef(false);
+  const basketPriceController = useRef(null);
+  const basketPricePending = useRef(false);
+  const [updatingBasketPrices, setUpdatingBasketPrices] = useState(false);
+  const [basketPriceStatus, setBasketPriceStatus] = useState('');
+  useEffect(() => () => basketPriceController.current?.abort(), []);
   const live = source === 'apify';
   const ready = Boolean(
     catalog &&
@@ -373,7 +392,7 @@ export function App() {
             'The catalog belongs to a different postal code.'
           );
         }
-        setItems(restoredBasket(source, postalCode));
+        setItems(restoredBasket(source, postalCode, accountId));
         setCatalog(data);
         setNow(Date.now());
       })
@@ -386,12 +405,12 @@ export function App() {
         }
       });
     return () => controller.abort();
-  }, [source, postalCode]);
+  }, [source, postalCode, accountId]);
   useEffect(() => {
     if (!ready) return;
     try {
       localStorage.setItem(
-        basketKey(source, postalCode),
+        basketKey(source, postalCode, accountId),
         JSON.stringify(items)
       );
     } catch {
@@ -440,6 +459,13 @@ export function App() {
     setNow(Date.now());
     setProgressError('');
     if (!data.finished) return;
+    if (basketPricePending.current) {
+      basketPricePending.current = false;
+      setUpdatingBasketPrices(false);
+      setBasketPriceStatus(data.error
+        ? 'Some prices could not be updated. Your basket has been kept.'
+        : 'The price update finished. Any remaining unconfirmed prices are unavailable for comparison.');
+    }
     rememberJob('');
     setJobId('');
     setBusy(false);
@@ -566,9 +592,68 @@ export function App() {
       requestLock.current = false;
     }
   }
+  async function loadSavedBasket(savedItems) {
+    if (!ready || busy || jobId || requestLock.current) return;
+    setItems(savedItems);
+    setComparison(null);
+    setNow(Date.now());
+    setBasketPriceStatus('');
+    if (!savedItems.length) return;
+    requestLock.current = true;
+    basketPriceController.current?.abort();
+    const controller = new AbortController();
+    basketPriceController.current = controller;
+    setBusy(true);
+    setUpdatingBasketPrices(true);
+    setBasketPriceStatus('Checking saved basket prices…');
+    let resume = false;
+    try {
+      let storage = null;
+      try { storage = window.localStorage; } catch { /* No automatic paid starts without an attempt record. */ }
+      const result = await refreshLoadedBasketPrices({
+        accountId, postalCode, items:savedItems, signal:controller.signal,
+        ledger:createRefreshLedger(storage),
+        onCatalog:data => {
+          if (!controller.signal.aborted) { setCatalog(data); setNow(Date.now()); }
+        },
+        onPending:id => { rememberJob(id??'',postalCode); },
+        onStatus:message => { if (!controller.signal.aborted) setBasketPriceStatus(message); },
+      });
+      if (controller.signal.aborted) return;
+      setItems(result.items);
+      setBasketPriceStatus(result.message);
+      if (result.pendingJobId) {
+        // Reuse the existing monitor if progress checks were interrupted.
+        basketPricePending.current = true;
+        setJobId(result.pendingJobId);
+        resume = true;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setBasketPriceStatus('Your saved basket is loaded. Prices could not be checked; unconfirmed prices remain unavailable.');
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(resume);
+        setUpdatingBasketPrices(resume);
+        requestLock.current = false;
+      }
+    }
+  }
+  function stopSavedBasketUpdates() {
+    basketPriceController.current?.abort();
+    basketPricePending.current = false;
+    requestLock.current = false;
+    setJobId('');
+    setBusy(false);
+    setPaused(false);
+    setUpdatingBasketPrices(false);
+    setBasketPriceStatus('Price updates stopped. A search already started may still finish. Your basket has been kept.');
+  }
   function stopChecking() {
     // Stops browser monitoring, not the Actor itself.
     rememberJob('');
+    basketPricePending.current = false;
+    setUpdatingBasketPrices(false);
     setJobId('');
     setJob(null);
     setBusy(false);
@@ -593,7 +678,7 @@ export function App() {
       if (ready) {
         try {
           localStorage.setItem(
-            basketKey(source, postalCode),
+            basketKey(source, postalCode, accountId),
             JSON.stringify(items)
           );
         } catch {
@@ -688,12 +773,12 @@ export function App() {
   const productMap = useMemo(
     () =>
       new Map(
-        (catalog?.products ?? []).map(product => [
+        [...items.filter(item => item.snapshot).map(item => ({...item.snapshot, id:item.productId})), ...(catalog?.products ?? [])].map(product => [
           product.id,
           product,
         ])
       ),
-    [catalog]
+    [catalog, items]
   );
   const offersByProduct = useMemo(() => {
     const map = new Map();
@@ -734,13 +819,9 @@ export function App() {
       Boolean(preview) ||
       !selectedIds ||
       selectedIds.has(product.id);
-    const offers =
-      displayOffers.get(product.id) ?? [];
     const matchesStore =
       storeFilter === 'All' ||
-      offers.some(
-        offer => String(offer.storeId) === storeFilter
-      );
+      String(product.storeId) === storeFilter;
     const text =
       `${product.name} ${product.manufacturerBrand ?? ''} ${product.brand ?? ''} ${product.size} ` +
       `${product.storeName ?? ''} ${product.category}`;
@@ -822,6 +903,9 @@ export function App() {
       return null;
     }
     try {
+      if (items.some(item => !catalog.products.some(product => product.id === item.productId))) {
+        return { error: 'Some saved products need updated prices. Search for those products before comparing.' };
+      }
       return {
         result: compareBasket(
           items,
@@ -874,6 +958,7 @@ export function App() {
             <a href="#/compare" aria-current={page === 'compare' ? 'page' : undefined}>Compare basket</a>
           </nav>
           <div className="ab-header-actions">
+            <Suspense fallback={<span className="ab-screen-reader">Loading account controls</span>}><AccountMenu /></Suspense>
             <div className="ab-location-control" ref={locationControl}>
               <button
                 ref={locationButton}
@@ -1136,7 +1221,7 @@ export function App() {
                               <small>Preview</small>
                             ) : !usable ? (
                               <small>
-                                Price needs updating
+                                Price needs checking
                               </small>
                             ) : null}
                           </div>
@@ -1149,10 +1234,11 @@ export function App() {
                                   ? 'preview price'
                                   : usable
                                     ? 'price'
-                                    : 'last saved'
+                                    : min == null ? 'price unavailable' : 'last saved'
                                 : 'from'}
                             </span>{' '}
                             <strong>{money(min)}</strong>
+                            {offers[0]?.multibuy && <small>{offers[0].multibuy.label}</small>}
                             <small>
                               {live
                                 ? 'per package shown'
@@ -1206,6 +1292,9 @@ export function App() {
             <h1 id="basket-heading" tabIndex={-1}>Your basket</h1>
             <p>{itemCount} {itemCount === 1 ? 'item' : 'items'} · Shopping near {postalCode}</p>
           </div></div>
+          <CloudBasketControls key={`${accountId??'guest'}:${postalCode}`} accountId={accountId} postalCode={postalCode} items={items} products={catalog?.products??[]} disabled={!ready||busy} onLoad={loadSavedBasket} onImportGuest={()=>setItems(restoredBasket(source,postalCode,null))} />
+          {basketPriceStatus && <p role="status" aria-live="polite">{basketPriceStatus}</p>}
+          {updatingBasketPrices && <button type="button" className="ab-more-alternatives" onClick={stopSavedBasketUpdates}>Stop price updates</button>}
           {items.length > 0 && (
           <aside
             className="basket ab-basket-editor"
@@ -1259,7 +1348,7 @@ export function App() {
                           </strong>
                           {live && !usable && (
                             <small>
-                              Price needs updating
+                              Price needs checking
                             </small>
                           )}
                         </div>
@@ -1324,7 +1413,7 @@ export function App() {
             {!basketSubtotal.complete && <p className="ab-subtotal-warning" role="status">Some selected prices need updating. Update or remove those items to see a complete subtotal.</p>}
             <a href="#/compare" className="compare-link ab-basket-compare-link">Compare prices <ArrowRight size={18} aria-hidden="true" /></a>
             <p className="saved-note">
-              Saved on this device only
+              {accountId ? 'Your account’s list on this device' : 'Saved on this device only'}
             </p>
           </aside>
           )}
@@ -1349,8 +1438,9 @@ export function App() {
               </p>
             </div>
           </div>
-          {live && realComparison?.error && <p role="alert">{realComparison.error}</p>}
-          {live && items.length > 0 && realComparison?.result && <AlternativesComparison items={items} catalog={{...catalog, stores: getActiveStores(catalog)}} now={now} postalCode={postalCode} />}
+          {updatingBasketPrices && <p role="status">Updating your saved basket prices…</p>}
+          {live && !updatingBasketPrices && realComparison?.error && <p role="alert">{realComparison.error}</p>}
+          {live && !updatingBasketPrices && items.length > 0 && realComparison?.result && <AlternativesComparison items={items} catalog={{...catalog, stores: getActiveStores(catalog)}} now={now} postalCode={postalCode} />}
           {!items.length && (
             <div className="result-empty ab-empty-comparison">
               <ShoppingBasket size={36} aria-hidden="true" />

@@ -1,0 +1,42 @@
+// Real components with a local catalog. No Supabase/Apify calls.
+import {JSDOM} from 'jsdom';
+import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import {adaptActorResults} from '../server/actor-results.js';
+import {normalizeGroceries} from '../server/grocery-catalog.js';
+const require=createRequire(import.meta.url);
+await require('esbuild').build({entryPoints:['src/App.jsx'],outfile:'.pricing-ui-check.cjs',bundle:true,platform:'node',format:'cjs',jsx:'automatic',external:['react','react-dom','react-dom/client','lucide-react','@supabase/supabase-js'],loader:{'.css':'empty'},plugins:[{name:'mock',setup(b){b.onResolve({filter:/supabase-client\.js$/},()=>({path:'mock',namespace:'mock'}));b.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:'export const supabase=null; export const accountSetupError="Test only"; export const recoveryLink=false; export const accountLinkError=null;',loader:'js'}));}}]});
+const {App,selectedBasketSubtotal,basketKey}=require('../.pricing-ui-check.cjs');
+const now=Date.parse('2026-12-09T08:27:00Z');
+const raw=JSON.parse(await readFile(new URL('./fixtures/latest-loblaws.json',import.meta.url)));
+const query='country harvest ancient grains bread';
+const catalog=normalizeGroceries(adaptActorResults([{key:'loblaws',status:'SUCCEEDED',finished:true,startedAt:new Date(now).toISOString(),records:raw}],query),now,[query]);
+const bread=catalog.products.find(p=>p.retailer==='superstore'&&p.retailerProductId==='21178640_EA');
+for(const [quantity,expected] of [[1,349],[2,600],[3,949],[4,1200]]) assert.equal(selectedBasketSubtotal([{productId:bread.id,quantity}],catalog,now).subtotalCents,expected);
+assert.equal(selectedBasketSubtotal([{productId:bread.id,quantity:2}],catalog,now+86400001).subtotalCents,null);
+assert.equal(selectedBasketSubtotal([{productId:bread.id,quantity:1,snapshot:{name:'bread',cents:1}}],{...catalog,products:[],prices:[]},now).subtotalCents,null);
+const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost:4173/#/shop',pretendToBeVisual:true});
+Object.assign(globalThis,{window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,Event:dom.window.Event,localStorage:dom.window.localStorage,sessionStorage:dom.window.sessionStorage,requestAnimationFrame:dom.window.requestAnimationFrame.bind(dom.window),cancelAnimationFrame:dom.window.cancelAnimationFrame.bind(dom.window),IS_REACT_ACT_ENVIRONMENT:true});
+Object.defineProperty(globalThis,'navigator',{value:dom.window.navigator,configurable:true});window.scrollTo=()=>{};
+const oldNow=Date.now;Date.now=()=>now;
+let calls=0;
+globalThis.fetch=async url=>{assert.ok(String(url).startsWith('/api/catalog?'),String(url));calls++;return {ok:true,json:async()=>catalog};};
+const React=await import('react'),{createRoot}=await import('react-dom/client'),{act}=React;
+localStorage.setItem(basketKey('apify'),JSON.stringify([{productId:bread.id,quantity:2}]));
+const root=createRoot(document.getElementById('root'));
+try {
+  await act(async()=>root.render(React.createElement(App)));
+  const cards=[...document.querySelectorAll('article.product')];
+  const card=cards.find(c=>c.textContent.includes('Ancient Grains with Red Fife Bread')&&c.textContent.includes('Superstore'));
+  assert.ok(card,'Superstore bread card must be visible');
+  assert.ok(card.textContent.includes('$3.49'));assert.ok(card.textContent.includes('2 for $6.00'));
+  const unavailable=cards.find(c=>c.textContent.includes('Sourdough Loaf')&&c.textContent.includes('No Frills'));
+  assert.ok(unavailable,'Unusable price must not delete the product card');
+  assert.ok(unavailable.textContent.includes('price unavailable'));
+  window.location.hash='#/basket';
+  await act(async()=>window.dispatchEvent(new window.HashChangeEvent('hashchange')));
+  assert.ok(document.querySelector('.ab-basket-subtotal').textContent.includes('$6.00'));
+  assert.equal(calls,1,'Navigation and totals must not start searches');
+  console.log('UI checks passed: Superstore visibility, bundle label, unavailable product, basket subtotal, expiry, snapshots and read-only navigation.');
+} finally {await act(async()=>root.unmount());Date.now=oldNow;dom.window.close();}

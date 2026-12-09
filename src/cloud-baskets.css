@@ -1,0 +1,9 @@
+.ab-cloud-basket { padding:20px; border:1px solid #cde0d6; border-radius:14px; background:#edf6f1; margin:16px 0 24px; }
+.ab-cloud-basket p { margin:6px 0; font-size:.9rem; }
+.ab-cloud-actions { display:flex; gap:10px; flex-wrap:wrap; margin:14px 0; }
+.ab-cloud-actions button { padding:10px 16px; border:1px solid #a6cabc; border-radius:8px; color:#0b604f; background:white; font:inherit; cursor:pointer; }
+.ab-cloud-actions button:first-child { color:white; background:#0b6a59; }
+.ab-cloud-actions button:disabled { opacity:.5; cursor:not-allowed; }
+.ab-cloud-actions button:focus-visible { outline:3px solid #a37b28; outline-offset:3px; }
+.ab-cloud-basket [role=alert] { color:#953728; }
+.ab-cloud-guest { margin:16px 0; color:#506c63; }

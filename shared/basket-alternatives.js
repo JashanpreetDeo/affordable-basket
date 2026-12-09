@@ -88,8 +88,9 @@ export function compareWithAlternatives(items,catalog,approved={},options={}) {
         requestedQuantity:line.quantity,packagePlan:selected.plan,preferenceDifferences:selected.differences,substitution:true,replacementId:id,replacementName:selected.product.name,replacementSize:selected.product.size} : line;
     });
     // Reject shared replacement packages rather than accidentally combining conditional quantities.
-    const ids=lines.map(l=>l.replacementId??l.matchedProductId).filter(id=>id!=null);
-    const conflict=new Set(ids).size!==ids.length;
+    const replacements=lines.filter(l=>l.substitution).map(l=>l.replacementId);
+    const originalMatches=new Set(lines.filter(l=>!l.substitution).map(l=>l.matchedProductId));
+    const conflict=new Set(replacements).size!==replacements.length||replacements.some(id=>originalMatches.has(id));
     const complete=!conflict&&lines.every(l=>l.cents!==null);
     return {...store,lines,complete,conflict,totalCents:complete?lines.reduce((s,l)=>s+l.subtotalCents,0):null,
       hasShortfall:lines.some(l=>l.packagePlan?.shortfall>0),substitutionCount:lines.filter(l=>l.substitution).length};
